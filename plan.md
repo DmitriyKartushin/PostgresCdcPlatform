@@ -1,0 +1,74 @@
+# План работ — CDC Architecture for Prime / Flex / Legacy Platform
+
+## ✅ Выполнено
+
+### 1. Базы данных PostgreSQL
+- [x] Создана структура таблиц для Prime (12 таблиц) — `db/init/prime/init.sql`
+- [x] Создана структура таблиц для Flex (12 таблиц) — `db/init/flex/init.sql`
+- [x] Создана структура таблиц для Legacy (8 таблиц) — `db/init/legacy/init.sql`
+- [x] Созданы миграционные файлы — `db/migrations/*.sql`
+- [x] Настроен Docker Compose с тремя PostgreSQL 16 контейнерами
+- [x] Включена логическая репликация (wal_level=logical)
+- [x] Настроены replication slots и wal senders (max=5)
+- [x] Replica identity = default (использует PRIMARY KEY)
+
+## 🔄 В процессе / Предстоит
+
+### 2. Kafka инфраструктура
+- [x] Добавить Kafka в docker-compose.yml (KRaft mode)
+- [x] Создать топики: prime.cdc, flex.cdc, legacy.cdc
+- [x] Настроить конфигурацию Kafka для CDC
+
+### 3. PrimeCdcRouter (.NET сервис) — ПЕРВЫЙ ДОМЕН
+- [ ] Создать проект `/src/PrimeCdcRouter`
+- [ ] Настроить подключение к prime_db
+- [ ] Реализовать WAL reader (logical decoding)
+- [ ] Реализовать replication slot management
+- [ ] Создать YAML маппинг таблиц — `appsettings.yaml`
+- [ ] Реализовать CDC message serialization
+- [ ] Реализовать Kafka publisher → prime.cdc
+- [ ] Реализовать Domain Relation Map (DRM)
+- [ ] Реализовать Cross‑Aggregate Reactions
+- [ ] Протестировать полный поток: Prime DB → WAL → CDC Router → Kafka
+
+### 4. FlexCdcRouter (.NET сервис) — по аналогии с Prime
+- [ ] Создать проект `/src/FlexCdcRouter`
+- [ ] Настроить подключение к flex_db
+- [ ] Адаптировать WAL reader и маппинг под Flex
+- [ ] Реализовать Kafka publisher → flex.cdc
+
+### 5. LegacyCdcRouter (.NET сервис) — по аналогии с Prime
+- [ ] Создать проект `/src/LegacyCdcRouter`
+- [ ] Настроить подключение к legacy_db
+- [ ] Адаптировать WAL reader и маппинг под Legacy
+- [ ] Реализовать Kafka publisher → legacy.cdc
+
+### 6. KafkaDbSinkRouter (.NET сервис)
+- [ ] Создать проект `/src/KafkaDbSinkRouter`
+- [ ] Настроить consumer для prime.cdc, flex.cdc, legacy.cdc
+- [ ] Реализовать Writers для IntegrationDB
+- [ ] Реализовать идемпотентность (INSERT/UPDATE/DELETE)
+- [ ] Настроить подключение к Integration Database (MSSQL)
+
+### 7. Integration Database
+- [ ] Добавить MSSQL в docker-compose.yml
+- [ ] Создать схему IntegrationDB
+- [ ] Настроить маппинг из доменных таблиц
+
+### 8. Интеграционный шлюз
+- [ ] Создать проект API Gateway
+- [ ] Реализовать чтение из IntegrationDB
+- [ ] Реализовать агрегированные ответы
+
+### 9. Общая инфраструктура
+- [ ] Создать общую библиотеку моделей CDC сообщений
+- [ ] Создать общую библиотеку конфигурации
+- [ ] Настроить Docker Compose для всех сервисов
+- [ ] Создать health checks
+- [ ] Настроить логирование
+
+### 10. Тестирование
+- [ ] Интеграционные тесты для CDC роутеров
+- [ ] Тесты Cross‑Aggregate Reactions
+- [ ] Тесты идемпотентности Sink
+- [ ] E2E тесты потока данных

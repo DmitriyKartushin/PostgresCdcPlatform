@@ -1,0 +1,144 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # PostgreSQL Databases
+  # ============================================
+
+  prime-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: prime_user
+      POSTGRES_PASSWORD: prime_pass
+      POSTGRES_DB: prime_db
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
+    container_name: prime-db
+    volumes:
+      - prime-data:/var/lib/postgresql/data
+      - ./db/init/prime:/docker-entrypoint-initdb.d
+    ports:
+      - "5433:5432"
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prime_user -d prime_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  flex-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: flex_user
+      POSTGRES_PASSWORD: flex_pass
+      POSTGRES_DB: flex_db
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
+    container_name: flex-db
+    volumes:
+      - flex-data:/var/lib/postgresql/data
+      - ./db/init/flex:/docker-entrypoint-initdb.d
+    ports:
+      - "5434:5432"
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flex_user -d flex_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  legacy-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: legacy_user
+      POSTGRES_PASSWORD: legacy_pass
+      POSTGRES_DB: legacy_db
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
+    container_name: legacy-db
+    volumes:
+      - legacy-data:/var/lib/postgresql/data
+      - ./db/init/legacy:/docker-entrypoint-initdb.d
+    ports:
+      - "5435:5432"
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U legacy_user -d legacy_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # Kafka (KRaft mode - no Zookeeper)
+  # ============================================
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 300000
+      CLUSTER_ID: sCd9lCxURSyEb0RJkS0Y3w
+    ports:
+      - "9092:9092"
+    networks:
+      - cdc-network
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ============================================
+  # Kafka Init - Create Topics
+  # ============================================
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: >
+      bash -c "
+        echo 'Creating CDC topics...' &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:9092 --topic prime.cdc --partitions 3 --replication-factor 1 &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:9092 --topic flex.cdc --partitions 3 --replication-factor 1 &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:9092 --topic legacy.cdc --partitions 3 --replication-factor 1 &&
+        echo 'Topics created successfully' &&
+        kafka-topics --list --bootstrap-server kafka:9092
+      "
+    networks:
+      - cdc-network
+
+volumes:
+  prime-data:
+  flex-data:
+  legacy-data:
+  kafka-data:
+
+networks:
+  cdc-network:
+    driver: bridge

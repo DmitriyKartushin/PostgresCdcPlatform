@@ -1,0 +1,125 @@
+logging:
+  level: "Information"
+  microsoft_hosting_lifetime: "Information"
+
+connection_strings:
+  postgres: "Host=localhost;Port=5432;Database=prime_db;Username=postgres;Password=postgres"
+
+kafka:
+  bootstrap_servers: "localhost:9092"
+  topic: "prime.cdc"
+
+replication:
+  slot_name: "prime_slot"
+  publication_name: "prime_pub"
+  plugin: "wal2json"
+
+mapping:
+  prime:
+    contracts:
+      entity: "contracts"
+      key: ["contract_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    contract_statuses:
+      entity: "contract_statuses"
+      key: ["status_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    participants:
+      entity: "participants"
+      key: ["participant_id"]
+      aggregate_type: "participant"
+      aggregate_id_column: "participant_id"
+
+    beneficiaries:
+      entity: "beneficiaries"
+      key: ["beneficiary_id"]
+      aggregate_type: "participant"
+      aggregate_id_column: "participant_id"
+
+    accounts:
+      entity: "accounts"
+      key: ["account_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    account_balances:
+      entity: "account_balances"
+      key: ["balance_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "account_id"
+
+    operations:
+      entity: "operations"
+      key: ["operation_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    operation_items:
+      entity: "operation_items"
+      key: ["item_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "operation_id"
+
+    payments:
+      entity: "payments"
+      key: ["payment_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "operation_id"
+
+    payment_statuses:
+      entity: "payment_statuses"
+      key: ["status_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "payment_id"
+
+    requests:
+      entity: "requests"
+      key: ["request_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    request_statuses:
+      entity: "request_statuses"
+      key: ["status_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "request_id"
+
+relations:
+  payments:
+    - from: "operation_id"
+      table: "operations"
+      to: "contract_id"
+
+  operations:
+    - from: "contract_id"
+      table: "contracts"
+      to: "contract_id"
+
+  account_balances:
+    - from: "account_id"
+      table: "accounts"
+      to: "contract_id"
+
+  operation_items:
+    - from: "operation_id"
+      table: "operations"
+      to: "contract_id"
+
+  payment_statuses:
+    - from: "payment_id"
+      table: "payments"
+      to: "operation_id"
+
+  request_statuses:
+    - from: "request_id"
+      table: "requests"
+      to: "contract_id"
+
+  contract_statuses:
+    - from: "contract_id"
+      table: "contracts"
+      to: "contract_id"

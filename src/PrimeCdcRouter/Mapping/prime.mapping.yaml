@@ -1,0 +1,73 @@
+mapping:
+  prime:
+    contracts:
+      entity: "contracts"
+      key: ["contract_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    contract_statuses:
+      entity: "contract_statuses"
+      key: ["status_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    participants:
+      entity: "participants"
+      key: ["participant_id"]
+      aggregate_type: "participant"
+      aggregate_id_column: "participant_id"
+
+    beneficiaries:
+      entity: "beneficiaries"
+      key: ["beneficiary_id"]
+      aggregate_type: "participant"
+      aggregate_id_column: "participant_id"
+
+    accounts:
+      entity: "accounts"
+      key: ["account_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    account_balances:
+      entity: "account_balances"
+      key: ["balance_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "account_id"
+
+    operations:
+      entity: "operations"
+      key: ["operation_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    operation_items:
+      entity: "operation_items"
+      key: ["item_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "operation_id"
+
+    payments:
+      entity: "payments"
+      key: ["payment_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "operation_id"
+
+    payment_statuses:
+      entity: "payment_statuses"
+      key: ["status_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "payment_id"
+
+    requests:
+      entity: "requests"
+      key: ["request_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "contract_id"
+
+    request_statuses:
+      entity: "request_statuses"
+      key: ["status_id"]
+      aggregate_type: "contract"
+      aggregate_id_column: "request_id"
