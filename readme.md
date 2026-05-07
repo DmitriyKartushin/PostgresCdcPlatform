@@ -193,6 +193,8 @@ legacy.cdc
 
 # 7. Формат CDC‑сообщений
 
+👉 Подробное описание формата: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
+
 ```json
 {
   "product": "prime",
