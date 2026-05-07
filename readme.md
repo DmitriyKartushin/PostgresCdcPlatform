@@ -425,11 +425,9 @@ dotnet run
 # 19. Итог
 
 README:
-- включает Cross‑Aggregate Reactions (AggregateEventPublisher)
-- включает Domain Relation Map
-- включает PrimeCdcRouter (транспорт)
-- включает AggregateEventPublisher (relations + contract.events)
-- подходит для реального репозитория
+- включает Cross‑Aggregate Reactions  
+- включает Domain Relation Map  
+- подходит для реального репозитория  
 
 ---
 
