@@ -136,3 +136,27 @@ CREATE TABLE prime.request_statuses (
 
 CREATE INDEX idx_request_statuses_request_id ON prime.request_statuses(request_id);
 
+-- ============================================
+-- CDC Publication
+-- ============================================
+
+CREATE PUBLICATION prime_pub FOR TABLE
+    prime.contracts,
+    prime.contract_statuses,
+    prime.participants,
+    prime.beneficiaries,
+    prime.accounts,
+    prime.account_balances,
+    prime.operations,
+    prime.operation_items,
+    prime.payments,
+    prime.payment_statuses,
+    prime.requests,
+    prime.request_statuses;
+
+-- ============================================
+-- CDC Replication Slot (wal2json)
+-- ============================================
+
+SELECT pg_create_logical_replication_slot('prime_slot', 'wal2json');
+

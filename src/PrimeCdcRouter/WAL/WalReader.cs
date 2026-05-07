@@ -44,9 +44,6 @@ public class WalReader : IAsyncDisposable
         _replicationConnection = new LogicalReplicationConnection(csb.ToString());
         await Task.Run(() => _replicationConnection.Open(cancellationToken), cancellationToken);
 
-        await CreatePublicationIfNotExistsAsync(cancellationToken);
-        await CreateReplicationSlotIfNotExistsAsync(cancellationToken);
-
         var slotName = _replicationSettings.SlotName;
         var slot = new TestDecodingReplicationSlot(slotName);
 
@@ -58,60 +55,6 @@ public class WalReader : IAsyncDisposable
                            new TestDecodingOptions(includeXids: true, includeTimestamp: true)))
         {
             await ProcessMessageAsync(message, cancellationToken);
-        }
-    }
-
-    private async Task CreatePublicationIfNotExistsAsync(CancellationToken cancellationToken)
-    {
-        var publicationName = _replicationSettings.PublicationName;
-        var tables = string.Join(", ", _tableMappings.Select(m => $"prime.{m.TableName}"));
-
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(cancellationToken);
-
-        var checkSql = "SELECT COUNT(*) FROM pg_publication WHERE pubname = @pubName";
-        await using var checkCmd = new NpgsqlCommand(checkSql, conn);
-        checkCmd.Parameters.AddWithValue("pubName", publicationName);
-
-        var exists = (long)(await checkCmd.ExecuteScalarAsync(cancellationToken))!;
-
-        if (exists == 0)
-        {
-            var createSql = $"CREATE PUBLICATION {publicationName} FOR TABLE {tables}";
-            await using var createCmd = new NpgsqlCommand(createSql, conn);
-            await createCmd.ExecuteNonQueryAsync(cancellationToken);
-            _logger.Information("Created publication: {PublicationName}", publicationName);
-        }
-        else
-        {
-            _logger.Information("Publication already exists: {PublicationName}", publicationName);
-        }
-    }
-
-    private async Task CreateReplicationSlotIfNotExistsAsync(CancellationToken cancellationToken)
-    {
-        var slotName = _replicationSettings.SlotName;
-
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(cancellationToken);
-
-        var checkSql = "SELECT COUNT(*) FROM pg_replication_slots WHERE slot_name = @slotName";
-        await using var checkCmd = new NpgsqlCommand(checkSql, conn);
-        checkCmd.Parameters.AddWithValue("slotName", slotName);
-
-        var exists = (long)(await checkCmd.ExecuteScalarAsync(cancellationToken))!;
-
-        if (exists == 0)
-        {
-            // Use wal2json plugin for JSON output
-            var createSql = $"SELECT pg_create_logical_replication_slot('{slotName}', 'wal2json')";
-            await using var createCmd = new NpgsqlCommand(createSql, conn);
-            await createCmd.ExecuteNonQueryAsync(cancellationToken);
-            _logger.Information("Created replication slot with wal2json: {SlotName}", slotName);
-        }
-        else
-        {
-            _logger.Information("Replication slot already exists: {SlotName}", slotName);
         }
     }
 
