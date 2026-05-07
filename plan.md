@@ -20,16 +20,22 @@
 - [x] Настроить конфигурацию Kafka для CDC
 
 ### 3. PrimeCdcRouter (.NET сервис) — ПЕРВЫЙ ДОМЕН
-- [ ] Создать проект `/src/PrimeCdcRouter`
-- [ ] Настроить подключение к prime_db
-- [ ] Реализовать WAL reader (logical decoding)
-- [ ] Реализовать replication slot management
-- [ ] Создать YAML маппинг таблиц — `appsettings.yaml`
-- [ ] Реализовать CDC message serialization
-- [ ] Реализовать Kafka publisher → prime.cdc
-- [ ] Реализовать Domain Relation Map (DRM)
-- [ ] Реализовать Cross‑Aggregate Reactions
+- [x] Создать проект `/src/PrimeCdcRouter`
+- [x] Настроить подключение к prime_db
+- [x] Реализовать WAL reader (logical decoding)
+- [x] Реализовать replication slot management
+- [x] Создать YAML маппинг таблиц — `appsettings.yaml`
+- [x] Реализовать CDC message serialization
+- [x] Реализовать Kafka publisher → prime.cdc
+- [x] Упростить: убрать relations (перенесены в AggregateEventPublisher)
 - [ ] Протестировать полный поток: Prime DB → WAL → CDC Router → Kafka
+
+### 3.1. AggregateEventPublisher (.NET сервис) — CROSS-AGGREGATE REACTIONS
+- [ ] Создать проект `/src/AggregateEventPublisher`
+- [ ] Настроить consumer для prime.cdc, flex.cdc, legacy.cdc
+- [ ] Реализовать Domain Relation Map (DRM) lookup
+- [ ] Реализовать поиск contract_id через relations
+- [ ] Реализовать publisher в contract.events
 
 ### 4. FlexCdcRouter (.NET сервис) — по аналогии с Prime
 - [ ] Создать проект `/src/FlexCdcRouter`

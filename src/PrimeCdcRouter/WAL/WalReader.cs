@@ -3,16 +3,18 @@ using Npgsql.Replication;
 using Npgsql.Replication.TestDecoding;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
-using PrimeCdcRouter.Relations;
 
 namespace PrimeCdcRouter.WAL;
 
+/// <summary>
+/// Читает WAL через logical decoding (test_decoding) и публикует сырые CDC-события в Kafka.
+/// Не знает про relations и aggregates — только транспорт.
+/// </summary>
 public class WalReader : IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly ReplicationSettings _replicationSettings;
     private readonly List<TableMapping> _tableMappings;
-    private readonly Dictionary<string, List<RelationEntry>> _relations;
     private readonly KafkaPublisher _kafkaPublisher;
     private readonly Serilog.ILogger _logger;
     private LogicalReplicationConnection? _replicationConnection;
@@ -21,14 +23,12 @@ public class WalReader : IAsyncDisposable
         string connectionString,
         ReplicationSettings replicationSettings,
         List<TableMapping> tableMappings,
-        Dictionary<string, List<RelationEntry>> relations,
         KafkaPublisher kafkaPublisher,
         Serilog.ILogger logger)
     {
         _connectionString = connectionString;
         _replicationSettings = replicationSettings;
         _tableMappings = tableMappings;
-        _relations = relations;
         _kafkaPublisher = kafkaPublisher;
         _logger = logger;
     }
@@ -152,6 +152,8 @@ public class WalReader : IAsyncDisposable
                 key[keyCol] = val;
         }
 
+        // Aggregate info: берём aggregate_id_column напрямую из данных
+        // Relations и Cross-Aggregate Reactions обрабатываются отдельно в AggregateEventPublisher
         var aggregate = mapping.AggregateType != null && mapping.AggregateIdColumn != null
             ? new AggregateInfo
             {

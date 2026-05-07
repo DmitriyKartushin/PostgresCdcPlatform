@@ -52,11 +52,9 @@ CDC обеспечивает:
 - интеграционного шлюза  
 
 ```
-PostgreSQL (Prime)  ──► PrimeCdcRouter  ──► prime.cdc
-PostgreSQL (Flex)   ──► FlexCdcRouter   ──► flex.cdc
-PostgreSQL (Legacy) ──► LegacyCdcRouter ──► legacy.cdc
-
-KafkaDbSinkRouter ──► Integration Database
+PostgreSQL (Prime)  ──► PrimeCdcRouter  ──► prime.cdc ──┬──► KafkaDbSinkRouter ──► IntegrationDB
+PostgreSQL (Flex)   ──► FlexCdcRouter   ──► flex.cdc    │
+PostgreSQL (Legacy) ──► LegacyCdcRouter ──► legacy.cdc  └──► AggregateEventPublisher ──► contract.events
 ```
 
 ---
@@ -146,16 +144,23 @@ Legacy — полноценный продуктовый домен со сво�
 PrimeCdcRouter
 FlexCdcRouter
 LegacyCdcRouter
+AggregateEventPublisher
 ```
 
-Каждый сервис:
+CDC‑роутеры (Prime/Flex/Legacy):
 
-- подключается к своей базе  
-- использует свой replication slot  
-- читает WAL через logical decoding  
-- преобразует изменения в CDC‑сообщения  
-- маршрутизирует таблицы в **один топик продукта**  
-- публикует в Kafka  
+- подключаются к своей базе
+- используют свой replication slot
+- читают WAL через logical decoding
+- преобразуют изменения в CDC‑сообщения
+- маршрутизируют таблицы в **один топик продукта**
+- публикуют в Kafka
+
+AggregateEventPublisher:
+
+- читает `prime.cdc`, `flex.cdc`, `legacy.cdc`
+- использует Domain Relation Map (DRM) для нахождения `contract_id`
+- публикует события в `contract.events` для внешней системы
 
 ---
 
@@ -252,26 +257,46 @@ mapping:
 
 # 9. Cross‑Aggregate Reactions
 
-Некоторые таблицы требуют публикации не только собственного состояния, но и состояния связанных агрегатов.
+Изменения в некоторых таблицах, указанных в **Domain Relation Map (DRM)**, требуют отправки во внешнюю систему нового состояния договора.
+
+Механика получения `contract_id`:
+- По цепочке relations добираемся до `contract_id`
+- Используем SQL или ORM для получения полного состояния договора
+- Публикуем событие в `contract.events`
 
 Пример:
 
-1. Пришёл платёж (`payments`)  
-2. Он влияет на договор  
-3. Внешняя система должна получить обновлённый договор  
-4. CDC‑роутер публикует:  
-   - событие платежа  
-   - обновлённое состояние договора  
+1. Пришёл платёж (`payments`) → PrimeCdcRouter публикует в `prime.cdc`
+2. AggregateEventPublisher читает `prime.cdc`
+3. По relations: `payments.operation_id` → `operations.contract_id` → получаем `contract_id`
+4. AggregateEventPublisher публикует событие в `contract.events`
+5. Внешняя система читает `contract.events` и получает обновлённое состояние договора
+
+## 9.1. PrimeCdcRouter
+
+PrimeCdcRouter — только транспорт:
+- Читает WAL через logical decoding
+- Публикует сырые CDC-события в `prime.cdc`
+- Не знает про relations и aggregates
+
+## 9.2. AggregateEventPublisher
+
+AggregateEventPublisher — сервис для Cross-Aggregate Reactions:
+- Читает `prime.cdc`
+- По relations находит `contract_id` для каждой записи
+- Публикует события в `contract.events` для внешней системы
 
 ---
 
 # 10. Domain Relation Map (DRM)
 
-DRM описывает связи между таблицами, позволяя CDC‑роутеру:
+DRM описывает связи между таблицами, позволяя **AggregateEventPublisher**:
 
-- по любой таблице  
-- по любой записи  
-- **найти корневой агрегат (например, contract_id)**  
+- по любой таблице
+- по любой записи
+- **найти корневой агрегат (например, contract_id)**
+
+DRM используется в AggregateEventPublisher, а не в CDC‑роутерах.
 
 Пример:
 
@@ -297,6 +322,7 @@ relations:
   /PrimeCdcRouter
   /FlexCdcRouter
   /LegacyCdcRouter
+  /AggregateEventPublisher
   /KafkaDbSinkRouter
   /Shared
 ```
@@ -305,13 +331,19 @@ relations:
 
 # 12. Пример конфигурации CDC‑роутера
 
+CDC‑роутер использует только mapping таблиц:
+
 ```csharp
 builder.Configuration.AddYamlFile("appsettings.yaml");
 
 var mapping = builder.Configuration
     .GetSection("mapping")
     .Get<CdcMapping>();
+```
 
+Relations загружаются в **AggregateEventPublisher**:
+
+```csharp
 var relations = builder.Configuration
     .GetSection("relations")
     .Get<RelationMap>();
@@ -321,10 +353,19 @@ var relations = builder.Configuration
 
 # 13. KafkaDbSinkRouter
 
-- слушает `prime.cdc`, `flex.cdc`, `legacy.cdc`  
-- применяет изменения к IntegrationDB  
-- обеспечивает идемпотентность  
-- поддерживает INSERT/UPDATE/DELETE  
+- слушает `prime.cdc`, `flex.cdc`, `legacy.cdc`
+- применяет изменения к IntegrationDB
+- обеспечивает идемпотентность
+- поддерживает INSERT/UPDATE/DELETE
+
+---
+
+# 13.1. AggregateEventPublisher
+
+- слушает `prime.cdc`, `flex.cdc`, `legacy.cdc`
+- использует Domain Relation Map (DRM) для нахождения `contract_id`
+- публикует события в `contract.events`, `participant.events`, etc.
+- внешняя система читает events и получает обновлённое состояние агрегата
 
 ---
 

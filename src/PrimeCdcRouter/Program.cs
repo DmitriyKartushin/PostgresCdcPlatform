@@ -1,7 +1,6 @@
 using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
-using PrimeCdcRouter.Relations;
 using PrimeCdcRouter.WAL;
 using Serilog;
 using YamlDotNet.Serialization;
@@ -53,18 +52,9 @@ try
 
     Log.Information("Loaded {Count} table mappings", tableMappings.Count);
 
-    // Load relations
-    var relationsPath = Path.Combine(AppContext.BaseDirectory, "Relations", "prime.relations.yaml");
-    var relationsContent = File.ReadAllText(relationsPath);
-    var relationsRoot = deserializer.Deserialize<Dictionary<string, Dictionary<string, List<RelationEntry>>>>(relationsContent);
-    var relations = relationsRoot["relations"];
-
-    Log.Information("Loaded {Count} relation entries", relations.Count);
-
     // Register services
     builder.Services.AddSingleton(cdcSettings);
     builder.Services.AddSingleton(tableMappings);
-    builder.Services.AddSingleton(relations);
 
     builder.Services.AddSingleton<KafkaPublisher>(sp =>
     {
@@ -79,13 +69,11 @@ try
     {
         var settings = sp.GetRequiredService<CdcSettings>();
         var mappings = sp.GetRequiredService<List<TableMapping>>();
-        var rels = sp.GetRequiredService<Dictionary<string, List<RelationEntry>>>();
         var publisher = sp.GetRequiredService<KafkaPublisher>();
         return new WalReader(
             settings.ConnectionStrings.Postgres,
             settings.Replication,
             mappings,
-            rels,
             publisher,
             Log.Logger);
     });
