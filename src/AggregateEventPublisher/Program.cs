@@ -25,17 +25,20 @@ try
 
     var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent);
 
-    // Extract Kafka settings
+    // Extract settings
+    var connectionString = yamlRoot["connection_string"]?.ToString() ?? string.Empty;
+    var schema = yamlRoot["schema"]?.ToString() ?? "public";
+
     var kafkaSettings = deserializer.Deserialize<KafkaSettings>(
         yamlRoot["kafka"].ToString()!);
 
     // Load relations
-    var relationsDict = deserializer.Deserialize<Dictionary<string, List<RelationEntry>>>(
+    var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(
         yamlRoot["relations"].ToString()!);
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);
-    builder.Services.AddSingleton(new RelationsLookup(relationsDict));
+    builder.Services.AddSingleton(new RelationsLookup(relationsDict, connectionString, schema, Log.Logger));
 
     builder.Services.AddSingleton<EventPublisher>(sp =>
     {

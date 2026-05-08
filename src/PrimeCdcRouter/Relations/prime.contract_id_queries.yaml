@@ -1,0 +1,53 @@
+# Конфигурация для поиска contract_id через SQL-запросы.
+# Для каждой таблицы указывается запрос, который возвращает contract_id.
+# {id} — плейсхолдер для значения первичного ключа записи.
+
+contract_id_queries:
+  # Prime domain
+  contracts:
+    query: "SELECT contract_id FROM {schema}.contracts WHERE contract_id = {id}"
+    pk_column: "contract_id"
+
+  contract_statuses:
+    query: "SELECT contract_id FROM {schema}.contract_statuses WHERE status_id = {id}"
+    pk_column: "status_id"
+
+  participants:
+    query: "SELECT contract_id FROM {schema}.participants p JOIN {schema}.contracts c ON p.participant_id = c.participant_id WHERE p.participant_id = {id}"
+    pk_column: "participant_id"
+
+  beneficiaries:
+    query: "SELECT c.contract_id FROM {schema}.beneficiaries b JOIN {schema}.participants p ON b.participant_id = p.participant_id JOIN {schema}.contracts c ON p.participant_id = c.participant_id WHERE b.beneficiary_id = {id}"
+    pk_column: "beneficiary_id"
+
+  accounts:
+    query: "SELECT contract_id FROM {schema}.accounts WHERE account_id = {id}"
+    pk_column: "account_id"
+
+  account_balances:
+    query: "SELECT a.contract_id FROM {schema}.account_balances ab JOIN {schema}.accounts a ON ab.account_id = a.account_id WHERE ab.balance_id = {id}"
+    pk_column: "balance_id"
+
+  operations:
+    query: "SELECT contract_id FROM {schema}.operations WHERE operation_id = {id}"
+    pk_column: "operation_id"
+
+  operation_items:
+    query: "SELECT o.contract_id FROM {schema}.operation_items oi JOIN {schema}.operations o ON oi.operation_id = o.operation_id WHERE oi.item_id = {id}"
+    pk_column: "item_id"
+
+  payments:
+    query: "SELECT o.contract_id FROM {schema}.payments p JOIN {schema}.operations o ON p.operation_id = o.operation_id WHERE p.payment_id = {id}"
+    pk_column: "payment_id"
+
+  payment_statuses:
+    query: "SELECT o.contract_id FROM {schema}.payment_statuses ps JOIN {schema}.payments p ON ps.payment_id = p.payment_id JOIN {schema}.operations o ON p.operation_id = o.operation_id WHERE ps.status_id = {id}"
+    pk_column: "status_id"
+
+  requests:
+    query: "SELECT contract_id FROM {schema}.requests WHERE request_id = {id}"
+    pk_column: "request_id"
+
+  request_statuses:
+    query: "SELECT contract_id FROM {schema}.request_statuses WHERE request_id = {id}"
+    pk_column: "status_id"

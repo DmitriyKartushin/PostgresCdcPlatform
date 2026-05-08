@@ -20,9 +20,11 @@
 17. Принципы расширения доменов  
 18. Запуск в VS Code  
 19. Итог  
-20. Структура таблиц продуктовых доменов  
+20. Структура таблиц продуктовых доменов
 
-👉 Подробная структура репозитория: docs/repository-structure.md
+👉 Подробная структура репозитория: [docs/repository-structure.md](docs/repository-structure.md)
+👉 Формат CDC-сообщений: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
+👉 Relations Lookup (SQL JOIN): [docs/architecture/relations-lookup.md](docs/architecture/relations-lookup.md)
 
 ---
 
@@ -297,6 +299,8 @@ DRM описывает связи между таблицами, позволя�
 - **найти корневой агрегат (например, contract_id)**
 
 DRM используется в AggregateEventPublisher, а не в CDC‑роутерах.
+
+👉 Подробное описание механизма поиска contract_id: [docs/architecture/relations-lookup.md](docs/architecture/relations-lookup.md)
 
 Пример:
 

@@ -96,7 +96,10 @@ public class CdcConsumerService : BackgroundService
             var currentRow = cdcMessage.After ?? cdcMessage.Before;
             if (currentRow == null) return;
 
-            var contractId = _relationsLookup.FindContractId(cdcMessage.Entity, currentRow);
+            var contractId = await _relationsLookup.FindContractIdAsync(
+                cdcMessage.Entity,
+                currentRow,
+                cancellationToken);
             if (contractId == null)
             {
                 _logger.Debug("No contract_id found for entity={Entity}, skipping", cdcMessage.Entity);

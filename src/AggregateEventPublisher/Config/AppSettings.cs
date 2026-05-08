@@ -2,6 +2,8 @@ namespace AggregateEventPublisher.Config;
 
 public class AppSettings
 {
+    public string ConnectionString { get; set; } = string.Empty;
+    public string Schema { get; set; } = "public";
     public KafkaSettings Kafka { get; set; } = new();
 }
 
