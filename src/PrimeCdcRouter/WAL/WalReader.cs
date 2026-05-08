@@ -37,11 +37,9 @@ public class WalReader : IAsyncDisposable
     {
         _logger.Information("Starting WAL reader for Prime domain...");
 
-        // Build replication connection string
-        var csb = new NpgsqlConnectionStringBuilder(_connectionString);
-        csb["Replication"] = "database";
-
-        _replicationConnection = new LogicalReplicationConnection(csb.ToString());
+        // Use standard PostgreSQL connection string for logical replication
+        // LogicalReplicationConnection doesn't need special replication parameter
+        _replicationConnection = new LogicalReplicationConnection(_connectionString);
         await Task.Run(() => _replicationConnection.Open(cancellationToken), cancellationToken);
 
         var slotName = _replicationSettings.SlotName;

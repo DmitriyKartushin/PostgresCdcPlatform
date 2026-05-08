@@ -3,8 +3,6 @@ using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
 using PrimeCdcRouter.WAL;
 using Serilog;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -17,37 +15,18 @@ try
 
     var builder = Host.CreateApplicationBuilder(args);
 
-    // Load YAML settings
-    var yamlPath = Path.Combine(AppContext.BaseDirectory, "appsettings.yaml");
-    var yamlContent = File.ReadAllText(yamlPath);
-
-    var deserializer = new DeserializerBuilder()
-        .WithNamingConvention(UnderscoredNamingConvention.Instance)
-        .Build();
-
-    var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent);
-
-    // Extract settings
-    var connectionStrings = deserializer.Deserialize<ConnectionStrings>(
-        yamlRoot["connection_strings"].ToString()!);
-
-    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(
-        yamlRoot["kafka"].ToString()!);
-
-    var replicationSettings = deserializer.Deserialize<ReplicationSettings>(
-        yamlRoot["replication"].ToString()!);
-
-    var cdcSettings = new CdcSettings
-    {
-        ConnectionStrings = connectionStrings,
-        Kafka = kafkaSettings,
-        Replication = replicationSettings
-    };
+    // Bind configuration to CdcSettings using standard .NET configuration system
+    var cdcSettings = new CdcSettings();
+    builder.Configuration.Bind(cdcSettings);
 
     // Load YAML mapping
     var mappingPath = Path.Combine(AppContext.BaseDirectory, "Mapping", "prime.mapping.yaml");
     var mappingContent = File.ReadAllText(mappingPath);
-    var mappingRoot = deserializer.Deserialize<Dictionary<string, Dictionary<string, Dictionary<string, TableMapping>>>>(mappingContent);
+    
+    var deserializer = new YamlDotNet.Serialization.DeserializerBuilder()
+        .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.UnderscoredNamingConvention.Instance)
+        .Build();
+    var mappingRoot = deserializer.Deserialize<System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, TableMapping>>>>(mappingContent);
     var tableMappings = mappingRoot["mapping"]["prime"].Values.ToList();
 
     Log.Information("Loaded {Count} table mappings", tableMappings.Count);
