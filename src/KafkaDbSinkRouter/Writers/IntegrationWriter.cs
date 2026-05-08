@@ -48,10 +48,9 @@ public class IntegrationWriter
                         break;
                 }
 
-                // Записываем в cdc_sync для отслеживания
-                await TrackSyncAsync(conn, transaction, message, cancellationToken);
-
                 await transaction.CommitAsync(cancellationToken);
+                
+                LogSync(message);
             }
             catch
             {
@@ -129,22 +128,16 @@ public class IntegrationWriter
         _logger.Debug("Deleted {Entity} with key={Key}", message.Entity, string.Join(",", message.Key));
     }
 
-    private async Task TrackSyncAsync(SqlConnection conn, SqlTransaction transaction, CdcMessage message, CancellationToken ct)
+    private void LogSync(CdcMessage message)
     {
         var entityKey = string.Join(",", message.Key.Select(kvp => $"{kvp.Key}={kvp.Value}"));
-
-        var sql = @"
-            INSERT INTO [cdc_sync] (product, entity, entity_key, operation, processed_at)
-            VALUES (@product, @entity, @entityKey, @operation, SYSUTCDATETIME())
-        ";
-
-        await using var cmd = new SqlCommand(sql, conn, transaction);
-        cmd.Parameters.AddWithValue("@product", message.Product);
-        cmd.Parameters.AddWithValue("@entity", message.Entity);
-        cmd.Parameters.AddWithValue("@entityKey", entityKey);
-        cmd.Parameters.AddWithValue("@operation", message.Op);
-
-        await cmd.ExecuteNonQueryAsync(ct);
+        
+        _logger.Information(
+            "CDC synced: product={Product} entity={Entity} key={EntityKey} op={Op}",
+            message.Product,
+            message.Entity,
+            entityKey,
+            message.Op);
     }
 
     private static string GetTableName(string entity)
