@@ -70,13 +70,12 @@ public class IntegrationWriter
         var data = message.After ?? message.Before;
         if (data == null || data.Count == 0) return;
 
-        var tableName = GetTableName(message.Entity);
+        var schema = message.Product;
+        var tableName = message.Entity;
+        var fullTableName = $"[{schema}].[{tableName}]";
+        
         var columns = data.Keys.ToList();
         var values = data.Values.ToList();
-
-        // Добавляем product колонку
-        columns.Insert(0, "product");
-        values.Insert(0, message.Product);
 
         // Строим MERGE запрос для идемпотентности
         var setClauses = columns.Select(c => $"[{c}] = @{c}");
@@ -90,13 +89,13 @@ public class IntegrationWriter
         var paramList = string.Join(", ", columns.Select(c => $"@{c}"));
 
         var sql = $@"
-            IF EXISTS (SELECT 1 FROM [{tableName}] t WHERE {keyCondition})
+            IF EXISTS (SELECT 1 FROM {fullTableName} t WHERE {keyCondition})
             BEGIN
-                UPDATE [{tableName}] SET {setClause} WHERE {keyCondition}
+                UPDATE {fullTableName} SET {setClause} WHERE {keyCondition}
             END
             ELSE
             BEGIN
-                INSERT INTO [{tableName}] ({columnList}) VALUES ({paramList})
+                INSERT INTO {fullTableName} ({columnList}) VALUES ({paramList})
             END
         ";
 
@@ -112,11 +111,14 @@ public class IntegrationWriter
 
     private async Task DeleteAsync(SqlConnection conn, SqlTransaction transaction, CdcMessage message, CancellationToken ct)
     {
-        var tableName = GetTableName(message.Entity);
+        var schema = message.Product;
+        var tableName = message.Entity;
+        var fullTableName = $"[{schema}].[{tableName}]";
+        
         var keyConditions = message.Key.Keys.Select(k => $"[{k}] = @{k}");
         var keyCondition = string.Join(" AND ", keyConditions);
 
-        var sql = $"DELETE FROM [{tableName}] WHERE {keyCondition}";
+        var sql = $"DELETE FROM {fullTableName} WHERE {keyCondition}";
 
         await using var cmd = new SqlCommand(sql, conn, transaction);
         foreach (var kvp in message.Key)
@@ -140,24 +142,4 @@ public class IntegrationWriter
             message.Op);
     }
 
-    private static string GetTableName(string entity)
-    {
-        // Маппинг entity -> таблица
-        return entity switch
-        {
-            "contracts" => "contracts",
-            "contract_statuses" => "contracts", // статусы хранятся в contracts.status
-            "participants" => "participants",
-            "beneficiaries" => "participants", // бенефициары в participants
-            "accounts" => "accounts",
-            "account_balances" => "accounts", // балансы в accounts
-            "operations" => "operations",
-            "operation_items" => "operations", // items в operations
-            "payments" => "payments",
-            "payment_statuses" => "payments", // статусы в payments
-            "requests" => "requests",
-            "request_statuses" => "requests", // статусы в requests
-            _ => entity
-        };
-    }
 }

@@ -7,3 +7,4 @@ kafka:
     - "prime.cdc"
     - "flex.cdc"
     - "legacy.cdc"
+

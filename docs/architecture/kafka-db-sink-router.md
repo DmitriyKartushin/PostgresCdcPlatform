@@ -61,13 +61,12 @@ END
 DELETE FROM [payments] WHERE [payment_id] = @payment_id
 ```
 
-### Tracking
+### Логирование
 
-Каждое обработанное событие записывается в `cdc_sync`:
+Каждое обработанное событие логируется через Serilog:
 
-```sql
-INSERT INTO [cdc_sync] (product, entity, entity_key, operation, processed_at)
-VALUES ('prime', 'payments', 'payment_id=123', 'INSERT', SYSUTCDATETIME())
+```
+INFO | CDC synced: product=prime entity=payments key=payment_id=123 op=INSERT
 ```
 
 ## Структура IntegrationDB
@@ -82,24 +81,21 @@ VALUES ('prime', 'payments', 'payment_id=123', 'INSERT', SYSUTCDATETIME())
 | `operations` | Операции всех доменов | `operation_id`, `product`, `contract_id`, `operation_type` |
 | `payments` | Платежи всех доменов | `payment_id`, `product`, `external_ref`, `amount`, `operation_id` |
 | `requests` | Заявки всех доменов | `request_id`, `product`, `contract_id`, `request_type` |
-| `cdc_sync` | Tracking обработанных событий | `id`, `product`, `entity`, `entity_key`, `operation`, `processed_at` |
+| `contracts` | Записи о договорах |
+| `participants` | Записи об участниках |
+| `accounts` | Записи о счетах |
+| `operations` | Записи об операциях |
+| `payments` | Записи о платежах |
+| `requests` | Записи о заявках |
 
-### Маппинг entity → таблица
+### Именование таблиц
 
-| Entity | Таблица | Примечание |
-|--------|---------|------------|
-| `contracts` | `contracts` | Прямой маппинг |
-| `contract_statuses` | `contracts` | Статусы хранятся в contracts.status |
-| `participants` | `participants` | Прямой маппинг |
-| `beneficiaries` | `participants` | Бенефициары в participants |
-| `accounts` | `accounts` | Прямой маппинг |
-| `account_balances` | `accounts` | Балансы в accounts |
-| `operations` | `operations` | Прямой маппинг |
-| `operation_items` | `operations` | Items в operations |
-| `payments` | `payments` | Прямой маппинг |
-| `payment_statuses` | `payments` | Статусы в payments |
-| `requests` | `requests` | Прямой маппинг |
-| `request_statuses` | `requests` | Статусы в requests |
+Каждое CDC-событие содержит `product` (домен: prime, flex, legacy) и `entity` (имя сущности).
+Таблицы в IntegrationDB создаются по схеме: `[product].[entity]`.
+
+Например:
+- `product=prime, entity=contracts` → `prime.contracts`
+- `product=flex, entity=payments` → `flex.payments`
 
 ## Запуск
 
