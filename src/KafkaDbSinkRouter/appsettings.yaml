@@ -1,0 +1,9 @@
+connection_string: "Server=localhost;Database=integration_db;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False"
+
+kafka:
+  bootstrap_servers: "localhost:9092"
+  group_id: "kafka-db-sink-router"
+  topics:
+    - "prime.cdc"
+    - "flex.cdc"
+    - "legacy.cdc"

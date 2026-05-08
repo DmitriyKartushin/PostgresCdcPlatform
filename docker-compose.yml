@@ -133,11 +133,36 @@ services:
     networks:
       - cdc-network
 
+  # ============================================
+  # Integration Database (MSSQL)
+  # ============================================
+
+  integration-db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: integration-db
+    environment:
+      ACCEPT_EULA: "Y"
+      SA_PASSWORD: "IntegrationPass123!"
+      MSSQL_PID: Developer
+    ports:
+      - "1433:1433"
+    networks:
+      - cdc-network
+    volumes:
+      - integration-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'IntegrationPass123!' -Q 'SELECT 1' -C"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
 volumes:
   prime-data:
   flex-data:
   legacy-data:
   kafka-data:
+  integration-data:
 
 networks:
   cdc-network:

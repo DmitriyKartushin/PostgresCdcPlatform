@@ -50,16 +50,16 @@
 - [ ] Реализовать Kafka publisher → legacy.cdc
 
 ### 6. KafkaDbSinkRouter (.NET сервис)
-- [ ] Создать проект `/src/KafkaDbSinkRouter`
-- [ ] Настроить consumer для prime.cdc, flex.cdc, legacy.cdc
-- [ ] Реализовать Writers для IntegrationDB
-- [ ] Реализовать идемпотентность (INSERT/UPDATE/DELETE)
-- [ ] Настроить подключение к Integration Database (MSSQL)
+- [x] Создать проект `/src/KafkaDbSinkRouter`
+- [x] Настроить consumer для prime.cdc, flex.cdc, legacy.cdc
+- [x] Реализовать Writers для IntegrationDB
+- [x] Реализовать идемпотентность (INSERT/UPDATE/DELETE)
+- [x] Настроить подключение к Integration Database (MSSQL)
 
 ### 7. Integration Database
-- [ ] Добавить MSSQL в docker-compose.yml
-- [ ] Создать схему IntegrationDB
-- [ ] Настроить маппинг из доменных таблиц
+- [x] Добавить MSSQL в docker-compose.yml
+- [x] Создать схему IntegrationDB
+- [x] Настроить маппинг из доменных таблиц
 
 ### 8. Интеграционный шлюз
 - [ ] Создать проект API Gateway

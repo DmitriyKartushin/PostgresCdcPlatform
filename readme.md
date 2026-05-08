@@ -1,30 +1,32 @@
 # CDC Architecture for Prime / Flex / Legacy Platform
 
 ## Оглавление
-1. Введение  
-2. Архитектурный обзор  
-3. Домены платформы  
-4. CDC‑сервисы  
-5. Поток данных  
-6. Kafka‑топики  
-7. Формат CDC‑сообщений  
-8. YAML‑маппинг таблиц  
-9. Cross‑Aggregate Reactions  
-10. Domain Relation Map (DRM)  
-11. Структура .NET‑проектов  
-12. Пример конфигурации CDC‑роутера  
-13. KafkaDbSinkRouter  
-14. Интеграционный шлюз  
-15. Принципы группировки таблиц  
-16. Принципы выбора ключей  
-17. Принципы расширения доменов  
-18. Запуск в VS Code  
-19. Итог  
-20. Структура таблиц продуктовых доменов
+1. Введение
+2. Архитектурный обзор
+3. Домены платформы
+4. CDC‑сервисы
+5. Поток данных
+6. Kafka‑топики
+7. Формат CDC‑сообщений
+8. YAML‑маппинг таблиц
+9. Cross‑Aggregate Reactions
+10. Domain Relation Map (DRM)
+11. Структура .NET‑проектов
+12. Пример конфигурации CDC‑роутера
+13. KafkaDbSinkRouter
+14. Integration Database
+15. Интеграционный шлюз
+16. Принципы группировки таблиц
+17. Принципы выбора ключей
+18. Принципы расширения доменов
+19. Запуск в VS Code
+20. Итог
+21. Структура таблиц продуктовых доменов
 
 👉 Подробная структура репозитория: [docs/repository-structure.md](docs/repository-structure.md)
 👉 Формат CDC-сообщений: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
 👉 Relations Lookup (SQL JOIN): [docs/architecture/relations-lookup.md](docs/architecture/relations-lookup.md)
+👉 KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
 
 ---
 
@@ -357,10 +359,29 @@ var relations = builder.Configuration
 
 # 13. KafkaDbSinkRouter
 
-- слушает `prime.cdc`, `flex.cdc`, `legacy.cdc`
-- применяет изменения к IntegrationDB
-- обеспечивает идемпотентность
-- поддерживает INSERT/UPDATE/DELETE
+KafkaDbSinkRouter — универсальный Sink-сервис для синхронизации CDC-событий в Integration Database (MSSQL).
+
+**Архитектура:**
+- Один consumer подписан на все три топика: `prime.cdc`, `flex.cdc`, `legacy.cdc`
+- Записывает в единую IntegrationDB с колонкой `product` для разделения доменов
+- Идемпотентность через MERGE (INSERT/UPDATE) и DELETE по ключу
+
+**Почему один consumer?**
+- IntegrationDB — единая таблица, нет смысла разделять consumer'ы
+- Один consumer гарантирует отсутствие race conditions при записи
+- Проще код и поддержка
+
+**Структура IntegrationDB:**
+- `contracts` — договоры всех доменов
+- `participants` — участники всех доменов
+- `accounts` — счета всех доменов
+- `operations` — операции всех доменов
+- `payments` — платежи всех доменов
+- `requests` — заявки всех доменов
+- `cdc_sync` — таблица отслеживания обработанных CDC-событий
+
+👉 Схема IntegrationDB: [db/init/integration/init.sql](db/init/integration/init.sql)
+👉 Подробное описание KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
 
 ---
 
@@ -373,51 +394,64 @@ var relations = builder.Configuration
 
 ---
 
-# 14. Интеграционный шлюз
+# 14. Integration Database
 
-- читает только IntegrationDB  
-- не ходит в доменные базы  
-- отдаёт агрегированное состояние  
+Integration Database — MSSQL база данных, которая хранит объединённые данные из всех доменов (Prime, Flex, Legacy).
 
----
+**Структура:**
+- Единые таблицы с колонкой `product` для разделения доменов
+- Таблица `cdc_sync` для отслеживания обработанных CDC-событий
+- Foreign keys и индексы для производительности
 
-# 15. Принципы группировки таблиц
-
-- один топик = один продукт  
-- таблицы перечисляются явно  
-- ключи разные — это нормально  
+**Схема:** [db/init/integration/init.sql](db/init/integration/init.sql)
 
 ---
 
-# 16. Принципы выбора ключей
+# 15. Интеграционный шлюз
 
-- ключ = бизнес‑идентификатор агрегата  
-- ключ должен быть стабильным  
+- читает только IntegrationDB
+- не ходит в доменные базы
+- отдаёт агрегированное состояние
 
 ---
 
-# 17. Принципы расширения доменов
+# 16. Принципы группировки таблиц
+
+- один топик = один продукт
+- таблицы перечисляются явно
+- ключи разные — это нормально
+
+---
+
+# 17. Принципы выбора ключей
+
+- ключ = бизнес‑идентификатор агрегата
+- ключ должен быть стабильным
+
+---
+
+# 18. Принципы расширения доменов
 
 Prime:
 
-- Prime.Family  
-- Prime.Extended  
-- Prime.Partners  
+- Prime.Family
+- Prime.Extended
+- Prime.Partners
 
 Flex:
 
-- Flex.Personal  
-- Flex.Corporate  
-- Flex.Group  
+- Flex.Personal
+- Flex.Corporate
+- Flex.Group
 
 Legacy:
 
-- Legacy.Core  
-- Legacy.Extended  
+- Legacy.Core
+- Legacy.Extended
 
 ---
 
-# 18. Запуск в VS Code
+# 19. Запуск в VS Code
 
 ```
 cd src/PrimeCdcRouter
@@ -426,16 +460,17 @@ dotnet run
 
 ---
 
-# 19. Итог
+# 20. Итог
 
 README:
-- включает Cross‑Aggregate Reactions  
-- включает Domain Relation Map  
-- подходит для реального репозитория  
+- включает Cross‑Aggregate Reactions
+- включает Domain Relation Map
+- включает KafkaDbSinkRouter и Integration Database
+- подходит для реального репозитория
 
 ---
 
-# 20. Структура таблиц продуктовых доменов
+# 21. Структура таблиц продуктовых доменов
 
 Подробная структура таблиц всех продуктовых доменов вынесена в отдельный документ:
 
