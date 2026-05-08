@@ -363,22 +363,19 @@ KafkaDbSinkRouter — универсальный Sink-сервис для син
 
 **Архитектура:**
 - Один consumer подписан на все три топика: `prime.cdc`, `flex.cdc`, `legacy.cdc`
-- Записывает в единую IntegrationDB с колонкой `product` для разделения доменов
-- Идемпотентность через MERGE (INSERT/UPDATE) и DELETE по ключу
+- Использует `IIntegrationRepository` с Dapper для записи в БД
+- Таблицы создаются по схеме `[product].[entity]` (например: `prime.contracts`, `flex.payments`)
+- Идемпотентность через IF EXISTS (INSERT/UPDATE) и DELETE по ключу
+- Логирование через Serilog вместо записи в `cdc_sync`
 
-**Почему один consumer?**
-- IntegrationDB — единая таблица, нет смысла разделять consumer'ы
-- Один consumer гарантирует отсутствие race conditions при записи
-- Проще код и поддержка
+**Репозиторий:**
+- [`IIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IIntegrationRepository.cs) — интерфейс
+- [`IntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) — реализация с Dapper
 
-**Структура IntegrationDB:**
-- `contracts` — договоры всех доменов
-- `participants` — участники всех доменов
-- `accounts` — счета всех доменов
-- `operations` — операции всех доменов
-- `payments` — платежи всех доменов
-- `requests` — заявки всех доменов
-- `cdc_sync` — таблица отслеживания обработанных CDC-событий
+**Структа IntegrationDB (по схемам):**
+- `prime.contracts`, `prime.participants`, `prime.accounts`, `prime.operations`, `prime.payments`, `prime.requests`
+- `flex.contracts`, `flex.participants`, `flex.accounts`, `flex.operations`, `flex.payments`, `flex.requests`
+- `legacy.contracts`, `legacy.participants`, `legacy.accounts`, `legacy.operations`, `legacy.payments`, `legacy.requests`
 
 👉 Схема IntegrationDB: [db/init/integration/init.sql](db/init/integration/init.sql)
 👉 Подробное описание KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
@@ -399,8 +396,7 @@ KafkaDbSinkRouter — универсальный Sink-сервис для син
 Integration Database — MSSQL база данных, которая хранит объединённые данные из всех доменов (Prime, Flex, Legacy).
 
 **Структура:**
-- Единые таблицы с колонкой `product` для разделения доменов
-- Таблица `cdc_sync` для отслеживания обработанных CDC-событий
+- Таблицы разделены по схемам: `[product].[entity]`
 - Foreign keys и индексы для производительности
 
 **Схема:** [db/init/integration/init.sql](db/init/integration/init.sql)

@@ -52,9 +52,11 @@
 ### 6. KafkaDbSinkRouter (.NET сервис)
 - [x] Создать проект `/src/KafkaDbSinkRouter`
 - [x] Настроить consumer для prime.cdc, flex.cdc, legacy.cdc
-- [x] Реализовать Writers для IntegrationDB
+- [x] Реализовать `IIntegrationRepository` с Dapper
 - [x] Реализовать идемпотентность (INSERT/UPDATE/DELETE)
 - [x] Настроить подключение к Integration Database (MSSQL)
+- [x] Использовать схему `[product].[entity]` для таблиц
+- [x] Заменить `cdc_sync` на Serilog логирование
 
 ### 7. Integration Database
 - [x] Добавить MSSQL в docker-compose.yml

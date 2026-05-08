@@ -1,5 +1,6 @@
 using KafkaDbSinkRouter;
 using KafkaDbSinkRouter.Config;
+using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Serilog;
 using YamlDotNet.Serialization;
@@ -33,10 +34,15 @@ try
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);
+    builder.Services.AddSingleton<IIntegrationRepository, IntegrationRepository>(sp =>
+    {
+        return new IntegrationRepository(connectionString, Log.Logger);
+    });
 
     builder.Services.AddSingleton<IntegrationWriter>(sp =>
     {
-        return new IntegrationWriter(connectionString, Log.Logger);
+        var repository = sp.GetRequiredService<IIntegrationRepository>();
+        return new IntegrationWriter(repository, Log.Logger);
     });
 
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
