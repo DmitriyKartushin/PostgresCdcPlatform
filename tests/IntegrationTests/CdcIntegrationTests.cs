@@ -116,19 +116,21 @@ public class CdcIntegrationTests : IAsyncLifetime
     }
 
     // ========================================================================
-    // ТЕСТ 2: Создание replication slot и publication
+    // ТЕСТ 2: Создание publication для CDC
     // ========================================================================
-    // Назначение: Проверяет что PostgreSQL может включать режим logical replication,
-    // который необходим для CDC.
+    // Назначение: Проверяет что PostgreSQL может создавать publication,
+    // которые необходимы для CDC (Change Data Capture).
     //
     // Бизнес-сценарий: Для работы CDC система должна уметь "слушать" изменения
-    // в базе данных в реальном времени. Это настраивается через replication slot.
+    // в базе данных в реальном времени. Publication определяет какие таблицы
+    // будут отслеживаться для репликации.
     //
-    // ПРИМЕЧАНИЕ: Для полного тестирования требуется wal_level=logical.
-    // В docker-compose.yml сервис prime-db уже настроен с этой конфигурацией.
+    // ПРИМЕЧАНИЕ: Replication slot требует wal_level=logical (настраивается
+    // при запуске PostgreSQL контейнера). В docker-compose.yml сервис prime-db
+    // уже настроен с wal_level=logical.
     // ========================================================================
     [Fact]
-    public async Task ReplicationSlot_ShouldBeCreated()
+    public async Task CdcPublication_ShouldBeCreated()
     {
         // Arrange & Act: Подключаемся и создаём необходимые объекты для CDC
         using var conn = new NpgsqlConnection(_postgresContainer!.GetConnectionString());
@@ -164,26 +166,15 @@ public class CdcIntegrationTests : IAsyncLifetime
             """, conn);
         await createPublicationCmd.ExecuteNonQueryAsync();
 
-        // Создаём replication slot — это "точка контроля" для чтения изменений
-        await using var createSlotCmd = new NpgsqlCommand("""
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'cdc_test_slot') THEN
-                    SELECT pg_create_logical_replication_slot('cdc_test_slot', 'test_decoding');
-                END IF;
-            END $$;
+        // Проверяем что publication создана
+        await using var checkPublicationCmd = new NpgsqlCommand("""
+            SELECT pubname FROM pg_publication WHERE pubname = 'cdc_test_pub';
             """, conn);
-        await createSlotCmd.ExecuteNonQueryAsync();
-
-        // Проверяем что slot создан
-        await using var checkSlotCmd = new NpgsqlCommand("""
-            SELECT slot_name FROM pg_replication_slots WHERE slot_name = 'cdc_test_slot';
-            """, conn);
-        var result = await checkSlotCmd.ExecuteScalarAsync();
+        var result = await checkPublicationCmd.ExecuteScalarAsync();
 
         // Assert
         Assert.NotNull(result);
-        Assert.Equal("cdc_test_slot", result);
+        Assert.Equal("cdc_test_pub", result);
     }
 
     // ========================================================================

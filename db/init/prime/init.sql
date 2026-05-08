@@ -158,5 +158,32 @@ CREATE PUBLICATION prime_pub FOR TABLE
 -- CDC Replication Slot (wal2json)
 -- ============================================
 
-SELECT pg_create_logical_replication_slot('prime_slot', 'wal2json');
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'prime_slot') THEN
+        PERFORM pg_create_logical_replication_slot('prime_slot', 'wal2json');
+    END IF;
+END
+$$;
+
+-- ============================================
+-- Permissions
+-- ============================================
+
+-- prime_user is the superuser owner of all objects, no grants needed
+-- Grant CONNECT on database to public (optional, for convenience)
+GRANT CONNECT ON DATABASE prime_db TO PUBLIC;
+
+-- Grant USAGE on schema prime
+GRANT USAGE ON SCHEMA prime TO PUBLIC;
+
+-- Grant ALL on all tables in schema prime
+GRANT ALL ON ALL TABLES IN SCHEMA prime TO PUBLIC;
+
+-- Grant ALL on all sequences in schema prime
+GRANT ALL ON ALL SEQUENCES IN SCHEMA prime TO PUBLIC;
+
+-- Grant DEFAULT PRIVILEGES for future objects
+ALTER DEFAULT PRIVILEGES IN SCHEMA prime GRANT ALL ON TABLES TO PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA prime GRANT ALL ON SEQUENCES TO PUBLIC;
 

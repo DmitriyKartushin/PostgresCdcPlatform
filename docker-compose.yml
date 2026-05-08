@@ -6,10 +6,10 @@ services:
   # ============================================
 
   prime-db:
-    image: postgres:16
+    build:
+      context: .
+      dockerfile: db/Dockerfile.postgres
     environment:
-      POSTGRES_USER: prime_user
-      POSTGRES_PASSWORD: prime_pass
       POSTGRES_DB: prime_db
       POSTGRES_HOST_AUTH_METHOD: trust
       POSTGRES_INITDB_ARGS: "--data-checksums"
@@ -31,11 +31,9 @@ services:
   flex-db:
     image: postgres:16
     environment:
-      POSTGRES_USER: flex_user
-      POSTGRES_PASSWORD: flex_pass
       POSTGRES_DB: flex_db
       POSTGRES_HOST_AUTH_METHOD: trust
-      POSTGRES_INITDB_ARGS: "--data-checksums"
+      POSTGRES_INITDB_ARGS: "--data-checksums" 
     command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
     container_name: flex-db
     volumes:
@@ -54,8 +52,6 @@ services:
   legacy-db:
     image: postgres:16
     environment:
-      POSTGRES_USER: legacy_user
-      POSTGRES_PASSWORD: legacy_pass
       POSTGRES_DB: legacy_db
       POSTGRES_HOST_AUTH_METHOD: trust
       POSTGRES_INITDB_ARGS: "--data-checksums"
@@ -130,6 +126,77 @@ services:
         echo 'Topics created successfully' &&
         kafka-topics --list --bootstrap-server kafka:9092
       "
+    networks:
+      - cdc-network
+
+  # ============================================
+  # CDC Services (PrimeCdcRouter, KafkaDbSinkRouter, AggregateEventPublisher)
+  # ============================================
+
+  prime-cdc-router:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    container_name: prime-cdc-router
+    depends_on:
+      prime-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    command: >
+      bash -c "
+        mkdir -p /app/Settings &&
+        cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
+        cp -r /app/Mapping /app/Settings/Mapping &&
+        cd /app && dotnet run
+      "
+    working_dir: /app
+    volumes:
+      - ./src/PrimeCdcRouter:/app
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+    networks:
+      - cdc-network
+
+  kafka-db-sink-router:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    container_name: kafka-db-sink-router
+    depends_on:
+      kafka:
+        condition: service_healthy
+      integration-db:
+        condition: service_healthy
+    command: >
+      bash -c "
+        mkdir -p /app/Settings &&
+        cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
+        cd /app && dotnet run
+      "
+    working_dir: /app
+    volumes:
+      - ./src/KafkaDbSinkRouter:/app
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+    networks:
+      - cdc-network
+
+  aggregate-event-publisher:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    container_name: aggregate-event-publisher
+    depends_on:
+      prime-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    command: >
+      bash -c "
+        mkdir -p /app/Settings &&
+        cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
+        cd /app && dotnet run --no-build
+      "
+    working_dir: /app
+    volumes:
+      - ./src/AggregateEventPublisher:/app
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
     networks:
       - cdc-network
 

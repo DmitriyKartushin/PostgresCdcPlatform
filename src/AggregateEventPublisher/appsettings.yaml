@@ -1,8 +1,8 @@
-connection_string: "Host=localhost;Port=5433;Database=prime_db;Username=prime_user;Password=prime_pass"
+connection_string: "Host=prime-db;Port=5432;Database=prime_db;Username=prime_user;Password=prime_pass"
 schema: "prime"
 
 kafka:
-  bootstrap_servers: "localhost:9092"
+  bootstrap_servers: "kafka:9092"
   group_id: "aggregate-event-publisher"
   topics:
     - "prime.cdc"
