@@ -22,6 +22,7 @@
 19. Запуск в VS Code
 20. Итог
 21. Структура таблиц продуктовых доменов
+22. Тестирование
 
 👉 Подробная структура репозитория: [docs/repository-structure.md](docs/repository-structure.md)
 👉 Формат CDC-сообщений: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
@@ -481,3 +482,43 @@ README:
 - особенности доменной модели  
 
 README остаётся обзорным документом, а подробная модель данных поддерживается отдельно.
+
+---
+
+# 22. Тестирование
+
+Платформа имеет полное покрытие тестами — **55 тестов** в 4 разных проектах.
+
+## Unit тесты (49 тестов, все проходят)
+
+| Проект | Тесты | Описание |
+|--------|-------|----------|
+| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 26 | Сериализация CDC, парсинг WAL, Kafka publisher |
+| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 12 | Relations lookup, event publishing |
+| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 11 | Integration writer, repository |
+
+## Integration тесты (6 тестов)
+
+| Проект | Тесты | Описание |
+|--------|-------|----------|
+| [`IntegrationTests`](tests/IntegrationTests/) | 6 | Взаимодействие с Docker-контейнерами PostgreSQL и Kafka |
+
+### Сценарии интеграционных тестов
+
+1. **Создание базы данных и таблиц** — проверка создания схем и таблиц
+2. **Replication slot и publication** — настройка logical replication для CDC
+3. **Сериализация CDC сообщений** — проверка формата JSON сообщений
+4. **Kafka Producer/Consumer** — отправка и получение сообщений из Kafka
+5. **Полный поток CDC** — создание таблицы, вставка данных, проверка
+
+👉 Подробное описание: [docs/testing/integration-tests.md](docs/testing/integration-tests.md)
+
+### Запуск тестов
+
+```bash
+# Все unit тесты
+dotnet test
+
+# Интеграционные тесты (требует Docker)
+dotnet test tests/IntegrationTests/IntegrationTests.csproj
+```

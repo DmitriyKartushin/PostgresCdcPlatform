@@ -74,8 +74,11 @@ PostgresCdcPlatform/
 │   └── repository-structure.md
 │
 └── tests/
-    ├── PrimeCdcRouter.Tests/
-    ├── FlexCdcRouter.Tests/
-    ├── LegacyCdcRouter.Tests/
-    ├── KafkaDbSinkRouter.Tests/
-    └── Shared.Tests/
+    ├── PrimeCdcRouter.Tests/          # 26 unit тестов
+    ├── AggregateEventPublisher.Tests/ # 12 unit тестов
+    ├── KafkaDbSinkRouter.Tests/       # 11 unit тестов
+    └── IntegrationTests/              # 6 integration тестов
+│
+├── docs/
+│   ├── testing/
+│   │   └── integration-tests.md     # Документация по тестам
