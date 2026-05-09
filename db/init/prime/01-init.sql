@@ -155,13 +155,13 @@ CREATE PUBLICATION prime_pub FOR TABLE
     prime.request_statuses;
 
 -- ============================================
--- CDC Replication Slot (wal2json)
+-- CDC Replication Slot (pgoutput)
 -- ============================================
 
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'prime_slot') THEN
-        PERFORM pg_create_logical_replication_slot('prime_slot', 'wal2json');
+        PERFORM pg_create_logical_replication_slot('prime_slot', 'pgoutput');
     END IF;
 END
 $$;

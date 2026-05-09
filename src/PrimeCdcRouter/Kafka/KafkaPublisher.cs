@@ -17,10 +17,12 @@ public class KafkaPublisher : IDisposable
         var config = new ProducerConfig
         {
             BootstrapServers = bootstrapServers,
-            Acks = Acks.All,
-            EnableIdempotence = true,
+            Acks = Acks.Leader,
+            EnableIdempotence = false,
             MessageSendMaxRetries = 3,
-            RetryBackoffMs = 100
+            RetryBackoffMs = 100,
+            SocketTimeoutMs = 5000,
+            MessageTimeoutMs = 10000
         };
 
         _producer = new ProducerBuilder<string, string>(config)

@@ -14,7 +14,7 @@ public class CdcMessage
     public string Op { get; set; } = string.Empty; // INSERT, UPDATE, DELETE
 
     [JsonPropertyName("key")]
-    public Dictionary<string, object> Key { get; set; } = new();
+    public Dictionary<string, object?> Key { get; set; } = new();
 
     [JsonPropertyName("aggregate")]
     public AggregateInfo? Aggregate { get; set; }

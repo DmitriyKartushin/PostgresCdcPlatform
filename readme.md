@@ -28,6 +28,7 @@
 👉 Формат CDC-сообщений: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
 👉 Relations Lookup (SQL JOIN): [docs/architecture/relations-lookup.md](docs/architecture/relations-lookup.md)
 👉 KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
+👉 Команды проверки БД: [docs/operations/prime-db-commands.md](docs/operations/prime-db-commands.md)
 
 ---
 
@@ -156,10 +157,13 @@ CDC‑роутеры (Prime/Flex/Legacy):
 
 - подключаются к своей базе
 - используют свой replication slot
-- читают WAL через logical decoding
+- читают WAL через **pgoutput** (logical decoding output plugin)
 - преобразуют изменения в CDC‑сообщения
 - маршрутизируют таблицы в **один топик продукта**
 - публикуют в Kafka
+
+> **Примечание:** Используется плагин `pgoutput` (встроен в PostgreSQL), а не `wal2json` или `test_decoding`.
+> Преимущества: нативная поддержка в Npgsql, бинарный формат, типизированные сообщения, streaming mode.
 
 AggregateEventPublisher:
 
@@ -280,9 +284,10 @@ mapping:
 ## 9.1. PrimeCdcRouter
 
 PrimeCdcRouter — только транспорт:
-- Читает WAL через logical decoding
+- Читает WAL через **pgoutput** (logical decoding)
 - Публикует сырые CDC-события в `prime.cdc`
 - Не знает про relations и aggregates
+- Использует типизированные сообщения Npgsql: `InsertMessage`, `UpdateMessage`, `DeleteMessage`
 
 ## 9.2. AggregateEventPublisher
 

@@ -1,23 +1,26 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Npgsql;
 using Npgsql.Replication;
-using Npgsql.Replication.TestDecoding;
+using Npgsql.Replication.PgOutput;
+using Npgsql.Replication.PgOutput.Messages;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
 
 namespace PrimeCdcRouter.WAL;
 
-/// <summary>
-/// Читает WAL через logical decoding (test_decoding) и публикует сырые CDC-события в Kafka.
-/// Не знает про relations и aggregates — только транспорт.
-/// </summary>
-public class WalReader : IAsyncDisposable
+public sealed class WalReader : IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly ReplicationSettings _replicationSettings;
     private readonly List<TableMapping> _tableMappings;
     private readonly KafkaPublisher _kafkaPublisher;
     private readonly Serilog.ILogger _logger;
-    private LogicalReplicationConnection? _replicationConnection;
+
+    private LogicalReplicationConnection? _conn;
+    private readonly Dictionary<uint, RelationMessage> _relationCache = new();
 
     public WalReader(
         string connectionString,
@@ -35,201 +38,175 @@ public class WalReader : IAsyncDisposable
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _logger.Information("Starting WAL reader for Prime domain...");
+        _logger.Information("Starting WAL reader (pgoutput, Npgsql 10.0.2)...");
 
-        // Use standard PostgreSQL connection string for logical replication
-        // LogicalReplicationConnection doesn't need special replication parameter
-        _replicationConnection = new LogicalReplicationConnection(_connectionString);
-        await Task.Run(() => _replicationConnection.Open(cancellationToken), cancellationToken);
+        _conn = new LogicalReplicationConnection(_connectionString);
+        await _conn.Open(cancellationToken);
 
-        var slotName = _replicationSettings.SlotName;
-        var slot = new TestDecodingReplicationSlot(slotName);
+        var slot = new PgOutputReplicationSlot(_replicationSettings.SlotName);
+        var options = new PgOutputReplicationOptions(
+            publicationName: _replicationSettings.PublicationName,
+            protocolVersion: 1);
 
-        _logger.Information("Starting logical replication from slot: {SlotName}", slotName);
-
-        await foreach (var message in _replicationConnection.StartReplication(
-                           slot,
-                           cancellationToken,
-                           new TestDecodingOptions(includeXids: true, includeTimestamp: true)))
+        await foreach (var msg in _conn.StartReplication(slot, options, cancellationToken))
         {
-            await ProcessMessageAsync(message, cancellationToken);
+            await ProcessMessageAsync(msg, cancellationToken);
+            _conn.SetReplicationStatus(msg.WalEnd);
         }
     }
 
-    private async Task ProcessMessageAsync(TestDecodingData message, CancellationToken cancellationToken)
+    private async Task ProcessMessageAsync(PgOutputReplicationMessage msg, CancellationToken ct)
     {
-        var data = message.Data;
-
-        // Skip BEGIN/COMMIT transaction markers
-        if (data.StartsWith("BEGIN") || data.StartsWith("COMMIT"))
+        switch (msg)
         {
-            _logger.Debug("Transaction marker: {Data}", data);
+            case RelationMessage rel:
+                _relationCache[rel.RelationId] = rel;
+                break;
+
+            case InsertMessage ins:
+                await HandleInsert(ins, ct);
+                break;
+
+            case UpdateMessage upd:
+                await HandleUpdate(upd, ct);
+                break;
+
+            case DeleteMessage del:
+                await HandleDelete(del, ct);
+                break;
+        }
+    }
+
+    private async Task HandleInsert(InsertMessage msg, CancellationToken ct)
+    {
+        if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
-        }
 
-        try
-        {
-            var cdcMessage = ParseTestDecodingData(data);
-            if (cdcMessage != null)
-            {
-                await _kafkaPublisher.PublishAsync(cdcMessage, cancellationToken);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.Warning(ex, "Failed to parse test_decoding data: {Data}", data);
-        }
-    }
-
-    private CdcMessage? ParseTestDecodingData(string data)
-    {
-        // Format: "table <schema>.<table>: <OP>: col1[type]:value1 col2[type]:value2 ..."
-        // Example: "table prime.contracts: INSERT: contract_id[bigint]:1 product_code[character varying]:'Prime.Family'"
-
-        if (!data.StartsWith("table "))
-            return null;
-
-        var colonIdx1 = data.IndexOf(':', 6);
-        if (colonIdx1 < 0) return null;
-
-        var schemaTable = data.Substring(6, colonIdx1 - 6).Trim();
-        var dotIdx = schemaTable.IndexOf('.');
-        if (dotIdx < 0) return null;
-
-        var schema = schemaTable.Substring(0, dotIdx);
-        var table = schemaTable.Substring(dotIdx + 1);
-
-        if (schema != "prime")
-            return null;
-
-        var mapping = _tableMappings.FirstOrDefault(m => m.TableName == table);
+        var mapping = _tableMappings.FirstOrDefault(m => m.TableName == rel.RelationName);
         if (mapping == null)
-            return null;
+            return;
 
-        var colonIdx2 = data.IndexOf(':', colonIdx1 + 1);
-        if (colonIdx2 < 0) return null;
+        var after = await ExtractRowAsync(rel, msg.NewRow, ct);
 
-        var opText = data.Substring(colonIdx1 + 1, colonIdx2 - colonIdx1 - 1).Trim();
-        var op = opText.ToUpperInvariant() switch
-        {
-            "INSERT" => "INSERT",
-            "UPDATE" => "UPDATE",
-            "DELETE" => "DELETE",
-            _ => opText.ToUpperInvariant()
-        };
-
-        var columnsText = data.Substring(colonIdx2 + 1).Trim();
-        var columns = ParseColumns(columnsText);
-
-        // UPDATE: "old-key: ... new-tuple: ..."
-        Dictionary<string, object?>? before = null;
-        Dictionary<string, object?>? after = null;
-
-        if (op == "UPDATE" && columnsText.Contains("new-tuple:"))
-        {
-            var newIdx = columnsText.IndexOf("new-tuple:");
-            var oldPart = columnsText.Substring("old-key:".Length, newIdx - "old-key:".Length).Trim();
-            var newPart = columnsText.Substring(newIdx + "new-tuple:".Length).Trim();
-            before = ParseColumns(oldPart);
-            after = ParseColumns(newPart);
-        }
-        else if (op == "DELETE")
-        {
-            before = columns;
-        }
-        else
-        {
-            after = columns;
-        }
-
-        var currentRow = after ?? before ?? new Dictionary<string, object?>();
-        var key = new Dictionary<string, object>();
-        foreach (var keyCol in mapping.Key)
-        {
-            if (currentRow.TryGetValue(keyCol, out var val) && val != null)
-                key[keyCol] = val;
-        }
-
-        // Aggregate info: берём aggregate_id_column напрямую из данных
-        // Relations и Cross-Aggregate Reactions обрабатываются отдельно в AggregateEventPublisher
-        var aggregate = mapping.AggregateType != null && mapping.AggregateIdColumn != null
-            ? new AggregateInfo
-            {
-                Type = mapping.AggregateType,
-                Id = currentRow.TryGetValue(mapping.AggregateIdColumn, out var aggId) && aggId != null ? aggId : "unknown"
-            }
-            : null;
-
-        return new CdcMessage
+        var cdc = new CdcMessage
         {
             Product = "prime",
             Entity = mapping.Entity,
-            Op = op,
-            Key = key,
-            Aggregate = aggregate,
-            Before = before,
+            Op = "INSERT",
+            Key = ExtractKey(mapping, after),
+            Aggregate = ExtractAggregate(mapping, after),
+            Before = null,
             After = after,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
+
+        await _kafkaPublisher.PublishAsync(cdc, ct);
     }
 
-    private static Dictionary<string, object?> ParseColumns(string text)
+    private async Task HandleUpdate(UpdateMessage msg, CancellationToken ct)
     {
-        // Parse "col1[type]:value1 col2[type]:'string value' col3[type]:null"
-        var result = new Dictionary<string, object?>();
-        var i = 0;
+        if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
+            return;
 
-        while (i < text.Length)
+        var mapping = _tableMappings.FirstOrDefault(m => m.TableName == rel.RelationName);
+        if (mapping == null)
+            return;
+
+        var after = await ExtractRowAsync(rel, msg.NewRow, ct);
+
+        var cdc = new CdcMessage
         {
-            // skip whitespace
-            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
-            if (i >= text.Length) break;
+            Product = "prime",
+            Entity = mapping.Entity,
+            Op = "UPDATE",
+            Key = ExtractKey(mapping, after),
+            Aggregate = ExtractAggregate(mapping, after),
+            Before = null,
+            After = after,
+            TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
 
-            // read column name up to '['
-            var nameStart = i;
-            while (i < text.Length && text[i] != '[') i++;
-            if (i >= text.Length) break;
-            var colName = text.Substring(nameStart, i - nameStart);
+        await _kafkaPublisher.PublishAsync(cdc, ct);
+    }
 
-            // skip [type]
-            while (i < text.Length && text[i] != ']') i++;
-            if (i >= text.Length) break;
-            i++; // skip ']'
+    private Task HandleDelete(DeleteMessage msg, CancellationToken ct)
+    {
+        // В Npgsql 10.0.2 DeleteMessage не содержит ни Key, ни OldRow.
+        // Здесь просто фиксируем факт удаления; ключ восстанавливается на стороне потребителя,
+        // если он хранит агрегат и знает lastKnownKey.
+        _logger.Warning("DELETE received for relation {RelationId}, but no key/row is available in Npgsql 10.0.2 API.",
+            msg.Relation.RelationId);
 
-            if (i >= text.Length || text[i] != ':') break;
-            i++; // skip ':'
+        var rel = _relationCache.TryGetValue(msg.Relation.RelationId, out var r) ? r : null;
+        var entity = rel != null
+            ? _tableMappings.FirstOrDefault(m => m.TableName == rel.RelationName)?.Entity
+            : null;
 
-            // read value
-            string? value;
-            if (i < text.Length && text[i] == '\'')
-            {
-                // quoted string
-                i++;
-                var valStart = i;
-                while (i < text.Length && text[i] != '\'') i++;
-                value = text.Substring(valStart, i - valStart);
-                if (i < text.Length) i++; // skip closing '
-            }
-            else
-            {
-                // unquoted value
-                var valStart = i;
-                while (i < text.Length && !char.IsWhiteSpace(text[i])) i++;
-                var rawVal = text.Substring(valStart, i - valStart);
-                value = rawVal == "null" ? null : rawVal;
-            }
+        var cdc = new CdcMessage
+        {
+            Product = "prime",
+            Entity = entity,
+            Op = "DELETE",
+            Key = null,
+            Aggregate = null,
+            Before = null,
+            After = null,
+            TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
 
-            result[colName] = value;
+        return _kafkaPublisher.PublishAsync(cdc, ct);
+    }
+
+    private static async Task<Dictionary<string, object?>> ExtractRowAsync(
+        RelationMessage rel,
+        ReplicationTuple tuple,
+        CancellationToken ct)
+    {
+        var dict = new Dictionary<string, object?>();
+        var index = 0;
+
+        await foreach (var value in tuple.WithCancellation(ct))
+        {
+            var col = rel.Columns[index];
+            dict[col.ColumnName] = value.Get<string?>();
+            index++;
         }
 
-        return result;
+        return dict;
+    }
+
+    private static Dictionary<string, object?> ExtractKey(
+        TableMapping mapping,
+        Dictionary<string, object?> row)
+    {
+        var key = new Dictionary<string, object?>();
+
+        foreach (var k in mapping.Key)
+        {
+            if (row.TryGetValue(k, out var v))
+                key[k] = v;
+        }
+
+        return key;
+    }
+
+    private static AggregateInfo? ExtractAggregate(
+        TableMapping mapping,
+        Dictionary<string, object?> row)
+    {
+        if (mapping.AggregateType == null || mapping.AggregateIdColumn == null)
+            return null;
+
+        return new AggregateInfo
+        {
+            Type = mapping.AggregateType,
+            Id = row.TryGetValue(mapping.AggregateIdColumn, out var id) ? id : null
+        };
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_replicationConnection is not null)
-        {
-            await _replicationConnection.DisposeAsync();
-        }
+        if (_conn != null)
+            await _conn.DisposeAsync();
     }
 }
