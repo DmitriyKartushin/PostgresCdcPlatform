@@ -14,7 +14,6 @@ public class CdcSerializerTests
             Entity = "contracts",
             Op = "INSERT",
             Key = new Dictionary<string, object> { { "contract_id", 123 } },
-            Aggregate = new AggregateInfo { Type = "contract", Id = 123 },
             After = new Dictionary<string, object?>
             {
                 { "contract_id", 123 },
@@ -44,7 +43,6 @@ public class CdcSerializerTests
             ""entity"": ""contracts"",
             ""op"": ""INSERT"",
             ""key"": {""contract_id"": 123},
-            ""aggregate"": {""type"": ""contract"", ""id"": 123},
             ""after"": {""contract_id"": 123, ""product_code"": ""Prime.Family""},
             ""ts_ms"": 1715012345678
         }";
@@ -57,8 +55,6 @@ public class CdcSerializerTests
         Assert.Equal("contracts", message.Entity);
         Assert.Equal("INSERT", message.Op);
         Assert.Equal("123", message.Key["contract_id"].ToString());
-        Assert.Equal("contract", message.Aggregate?.Type);
-        Assert.True(message.Aggregate?.Id.ToString() == "123");
         Assert.Equal(1715012345678, message.TsMs);
     }
 

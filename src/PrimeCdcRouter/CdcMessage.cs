@@ -16,9 +16,6 @@ public class CdcMessage
     [JsonPropertyName("key")]
     public Dictionary<string, object?> Key { get; set; } = new();
 
-    [JsonPropertyName("aggregate")]
-    public AggregateInfo? Aggregate { get; set; }
-
     [JsonPropertyName("before")]
     public Dictionary<string, object?>? Before { get; set; }
 
@@ -29,11 +26,3 @@ public class CdcMessage
     public long TsMs { get; set; }
 }
 
-public class AggregateInfo
-{
-    [JsonPropertyName("type")]
-    public string Type { get; set; } = string.Empty;
-
-    [JsonPropertyName("id")]
-    public object Id { get; set; } = string.Empty;
-}

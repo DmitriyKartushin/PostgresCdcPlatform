@@ -94,7 +94,6 @@ public sealed class WalReader : IAsyncDisposable
             Entity = mapping.Entity,
             Op = "INSERT",
             Key = ExtractKey(mapping, after),
-            Aggregate = ExtractAggregate(mapping, after),
             Before = null,
             After = after,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -120,7 +119,6 @@ public sealed class WalReader : IAsyncDisposable
             Entity = mapping.Entity,
             Op = "UPDATE",
             Key = ExtractKey(mapping, after),
-            Aggregate = ExtractAggregate(mapping, after),
             Before = null,
             After = after,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -148,7 +146,6 @@ public sealed class WalReader : IAsyncDisposable
             Entity = entity,
             Op = "DELETE",
             Key = null,
-            Aggregate = null,
             Before = null,
             After = null,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -190,19 +187,6 @@ public sealed class WalReader : IAsyncDisposable
         return key;
     }
 
-    private static AggregateInfo? ExtractAggregate(
-        TableMapping mapping,
-        Dictionary<string, object?> row)
-    {
-        if (mapping.AggregateType == null || mapping.AggregateIdColumn == null)
-            return null;
-
-        return new AggregateInfo
-        {
-            Type = mapping.AggregateType,
-            Id = row.TryGetValue(mapping.AggregateIdColumn, out var id) ? id : null
-        };
-    }
 
     public async ValueTask DisposeAsync()
     {

@@ -83,8 +83,6 @@ public class WalReaderParsingTests
         Assert.Equal("1", result.After!["contract_id"].ToString());
         Assert.Equal("Prime.Family", result.After!["product_code"]);
         Assert.Equal("active", result.After!["status"]);
-        Assert.NotNull(result.Aggregate);
-        Assert.Equal("contract", result.Aggregate.Type);
     }
 
     [Fact]
@@ -218,7 +216,6 @@ public class WalReaderParsingTests
         // Assert
         Assert.NotNull(result);
         Assert.Equal("participants", result!.Entity);
-        Assert.Null(result.Aggregate); // participants не имеет aggregate
     }
 
     [Fact]
@@ -271,9 +268,6 @@ public class WalReaderParsingTests
         // Assert
         Assert.NotNull(result);
         Assert.Equal("accounts", result!.Entity);
-        Assert.NotNull(result.Aggregate);
-        Assert.Equal("contract", result.Aggregate.Type);
-        Assert.Equal("999", result.Aggregate.Id.ToString());
     }
 
     [Fact]

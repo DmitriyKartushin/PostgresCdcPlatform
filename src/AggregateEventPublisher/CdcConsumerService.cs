@@ -109,7 +109,7 @@ public class CdcConsumerService : BackgroundService
             // Публикуем событие агрегата
             var aggregateEvent = new AggregateEvent
             {
-                AggregateType = cdcMessage.Aggregate?.Type ?? "contract",
+                AggregateType = "contract",
                 AggregateId = contractId,
                 EventType = cdcMessage.Op,
                 SourceEntity = cdcMessage.Entity,

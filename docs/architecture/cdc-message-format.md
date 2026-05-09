@@ -12,10 +12,6 @@ PrimeCdcRouter использует **кастомный формат CDC-соо
   "entity": "payments",
   "op": "INSERT",
   "key": { "payment_id": 123 },
-  "aggregate": {
-    "type": "contract",
-    "id": 98765
-  },
   "before": {
     "payment_id": 123,
     "amount": 1000.00,
@@ -38,9 +34,6 @@ PrimeCdcRouter использует **кастомный формат CDC-соо
 | `entity` | string | Логическое имя сущности | YAML-маппинг |
 | `op` | string | Тип операции: `INSERT`, `UPDATE`, `DELETE` | WAL |
 | `key` | object | Бизнес-ключ записи | YAML-маппинг |
-| `aggregate` | object | Корневой агрегат | YAML-маппинг |
-| `aggregate.type` | string | Тип агрегата | YAML-маппинг |
-| `aggregate.id` | any | ID агрегата | WAL |
 | `before` | object | Состояние до изменения | WAL |
 | `after` | object | Состояние после изменения | WAL |
 | `ts_ms` | number | Временная метка (Unix ms) | Генерируется роутером |
@@ -60,8 +53,7 @@ PrimeCdcRouter использует **кастомный формат CDC-соо
 
 1. **Компактность** — только необходимые поля
 2. **Читаемость** — `INSERT` понятнее, чем `c`
-3. **Явная доменная модель** — `product` и `aggregate` выражают DDD-концепции
-4. **Cross-Aggregate Reactions** — `aggregate.type` и `aggregate.id` позволяют найти связанный агрегат без дополнительных запросов
+3. **Явная доменная модель** — `product` выражает DDD-концепции
 
 ## Поля, не связанные с БД
 
@@ -107,7 +99,6 @@ private static readonly JsonSerializerOptions JsonOptions = new()
   "entity": "contracts",
   "op": "INSERT",
   "key": { "contract_id": 1 },
-  "aggregate": { "type": "contract", "id": 1 },
   "before": null,
   "after": {
     "contract_id": 1,
@@ -126,7 +117,6 @@ private static readonly JsonSerializerOptions JsonOptions = new()
   "entity": "contract_statuses",
   "op": "UPDATE",
   "key": { "status_id": 5 },
-  "aggregate": { "type": "contract", "id": 1 },
   "before": {
     "status_id": 5,
     "contract_id": 1,
@@ -150,7 +140,6 @@ private static readonly JsonSerializerOptions JsonOptions = new()
   "entity": "beneficiaries",
   "op": "DELETE",
   "key": { "beneficiary_id": 42 },
-  "aggregate": { "type": "participant", "id": 100 },
   "before": {
     "beneficiary_id": 42,
     "participant_id": 100,
