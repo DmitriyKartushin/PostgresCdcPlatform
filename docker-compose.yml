@@ -28,47 +28,47 @@ services:
       timeout: 5s
       retries: 5
 
-  flex-db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: flex_db
-      POSTGRES_HOST_AUTH_METHOD: trust
-      POSTGRES_INITDB_ARGS: "--data-checksums" 
-    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
-    container_name: flex-db
-    volumes:
-      - flex-data:/var/lib/postgresql/data
-      - ./db/init/flex:/docker-entrypoint-initdb.d
-    ports:
-      - "5434:5432"
-    networks:
-      - cdc-network
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U flex_user -d flex_db"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+  # flex-db:
+  #   image: postgres:16
+  #   environment:
+  #     POSTGRES_DB: flex_db
+  #     POSTGRES_HOST_AUTH_METHOD: trust
+  #     POSTGRES_INITDB_ARGS: "--data-checksums"
+  #   command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
+  #   container_name: flex-db
+  #   volumes:
+  #     - flex-data:/var/lib/postgresql/data
+  #     - ./db/init/flex:/docker-entrypoint-initdb.d
+  #   ports:
+  #     - "5434:5432"
+  #   networks:
+  #     - cdc-network
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U flex_user -d flex_db"]
+  #     interval: 5s
+  #     timeout: 5s
+  #     retries: 5
 
-  legacy-db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: legacy_db
-      POSTGRES_HOST_AUTH_METHOD: trust
-      POSTGRES_INITDB_ARGS: "--data-checksums"
-    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
-    container_name: legacy-db
-    volumes:
-      - legacy-data:/var/lib/postgresql/data
-      - ./db/init/legacy:/docker-entrypoint-initdb.d
-    ports:
-      - "5435:5432"
-    networks:
-      - cdc-network
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U legacy_user -d legacy_db"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+  # legacy-db:
+  #   image: postgres:16
+  #   environment:
+  #     POSTGRES_DB: legacy_db
+  #     POSTGRES_HOST_AUTH_METHOD: trust
+  #     POSTGRES_INITDB_ARGS: "--data-checksums"
+  #   command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
+  #   container_name: legacy-db
+  #   volumes:
+  #     - legacy-data:/var/lib/postgresql/data
+  #     - ./db/init/legacy:/docker-entrypoint-initdb.d
+  #   ports:
+  #     - "5435:5432"
+  #   networks:
+  #     - cdc-network
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U legacy_user -d legacy_db"]
+  #     interval: 5s
+  #     timeout: 5s
+  #     retries: 5
 
   # ============================================
   # Kafka (KRaft mode - no Zookeeper)
@@ -81,25 +81,37 @@ services:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+
+      # Kafka слушает ВСЕ нужные listener'ы
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_HOST://0.0.0.0:19092,CONTROLLER://0.0.0.0:9093
+
+      # Kafka сообщает:
+      # - контейнерам → kafka:9092
+      # - Windows → localhost:19092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:19092
+
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_LOG_RETENTION_HOURS: 168
-      KAFKA_LOG_SEGMENT_BYTES: 1073741824
-      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 300000
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
       CLUSTER_ID: sCd9lCxURSyEb0RJkS0Y3w
+
     ports:
-      - "9092:9092"
+      - "9092:9092"     # Docker → Docker
+      - "19092:19092"   # Windows → Kafka
+
     networks:
       - cdc-network
+
     volumes:
       - kafka-data:/var/lib/kafka/data
+
     healthcheck:
       test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
       interval: 10s
@@ -130,99 +142,119 @@ services:
       - cdc-network
 
   # ============================================
+  # Kafka UI
+  # ============================================
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:9092"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - cdc-network
+    restart: unless-stopped
+
+
+  # ============================================
   # CDC Services (PrimeCdcRouter, KafkaDbSinkRouter, AggregateEventPublisher)
   # ============================================
 
-  prime-cdc-router:
-    image: mcr.microsoft.com/dotnet/sdk:10.0
-    container_name: prime-cdc-router
-    depends_on:
-      prime-db:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-    command: >
-      bash -c "
-        mkdir -p /app/Settings &&
-        cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
-        cp -r /app/Mapping /app/Settings/Mapping &&
-        cd /app && dotnet run
-      "
-    working_dir: /app
-    volumes:
-      - ./src/PrimeCdcRouter:/app
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Production
-    networks:
-      - cdc-network
+  # prime-cdc-router:
+  #   image: mcr.microsoft.com/dotnet/sdk:10.0
+  #   container_name: prime-cdc-router
+  #   depends_on:
+  #     prime-db:
+  #       condition: service_healthy
+  #     kafka:
+  #       condition: service_healthy
+  #   command: >
+  #     bash -c "
+  #       mkdir -p /app/Settings &&
+  #       cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
+  #       cp -r /app/Mapping /app/Settings/Mapping &&
+  #       cd /app && dotnet run
+  #     "
+  #   working_dir: /app
+  #   volumes:
+  #     - ./src/PrimeCdcRouter:/app
+  #   environment:
+  #     - ASPNETCORE_ENVIRONMENT=Production
+  #   networks:
+  #     - cdc-network
 
-  kafka-db-sink-router:
-    image: mcr.microsoft.com/dotnet/sdk:10.0
-    container_name: kafka-db-sink-router
-    depends_on:
-      kafka:
-        condition: service_healthy
-      integration-db:
-        condition: service_healthy
-    command: >
-      bash -c "
-        mkdir -p /app/Settings &&
-        cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
-        cd /app && dotnet run
-      "
-    working_dir: /app
-    volumes:
-      - ./src/KafkaDbSinkRouter:/app
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Production
-    networks:
-      - cdc-network
+  # kafka-db-sink-router:
+  #   image: mcr.microsoft.com/dotnet/sdk:10.0
+  #   container_name: kafka-db-sink-router
+  #   depends_on:
+  #     kafka:
+  #       condition: service_healthy
+  #     integration-db:
+  #       condition: service_healthy
+  #   command: >
+  #     bash -c "
+  #       mkdir -p /app/Settings &&
+  #       cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
+  #       cd /app && dotnet run
+  #     "
+  #   working_dir: /app
+  #   volumes:
+  #     - ./src/KafkaDbSinkRouter:/app
+  #   environment:
+  #     - ASPNETCORE_ENVIRONMENT=Production
+  #   networks:
+  #     - cdc-network
 
-  aggregate-event-publisher:
-    image: mcr.microsoft.com/dotnet/sdk:10.0
-    container_name: aggregate-event-publisher
-    depends_on:
-      prime-db:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-    command: >
-      bash -c "
-        mkdir -p /app/Settings &&
-        cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
-        cd /app && dotnet run --no-build
-      "
-    working_dir: /app
-    volumes:
-      - ./src/AggregateEventPublisher:/app
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Production
-    networks:
-      - cdc-network
+  # aggregate-event-publisher:
+  #   image: mcr.microsoft.com/dotnet/sdk:10.0
+  #   container_name: aggregate-event-publisher
+  #   depends_on:
+  #     prime-db:
+  #       condition: service_healthy
+  #     kafka:
+  #       condition: service_healthy
+  #   command: >
+  #     bash -c "
+  #       mkdir -p /app/Settings &&
+  #       cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
+  #       cd /app && dotnet run --no-build
+  #     "
+  #   working_dir: /app
+  #   volumes:
+  #     - ./src/AggregateEventPublisher:/app
+  #   environment:
+  #     - ASPNETCORE_ENVIRONMENT=Production
+  #   networks:
+  #     - cdc-network
 
-  # ============================================
-  # Integration Database (MSSQL)
-  # ============================================
+  # # ============================================
+  # # Integration Database (MSSQL)
+  # # ============================================
 
-  integration-db:
-    image: mcr.microsoft.com/mssql/server:2022-latest
-    container_name: integration-db
-    environment:
-      ACCEPT_EULA: "Y"
-      SA_PASSWORD: "IntegrationPass123!"
-      MSSQL_PID: Developer
-    ports:
-      - "1433:1433"
-    networks:
-      - cdc-network
-    volumes:
-      - integration-data:/var/opt/mssql
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'IntegrationPass123!' -Q 'SELECT 1' -C"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
+  # integration-db:
+  #   image: mcr.microsoft.com/mssql/server:2022-latest
+  #   container_name: integration-db
+  #   environment:
+  #     ACCEPT_EULA: "Y"
+  #     SA_PASSWORD: "IntegrationPass123!"
+  #     MSSQL_PID: Developer
+  #   ports:
+  #     - "1433:1433"
+  #   networks:
+  #     - cdc-network
+  #   volumes:
+  #     - integration-data:/var/opt/mssql
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'IntegrationPass123!' -Q 'SELECT 1' -C"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 10
+  #     start_period: 30s
 
 volumes:
   prime-data:

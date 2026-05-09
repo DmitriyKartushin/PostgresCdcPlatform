@@ -50,6 +50,8 @@ public sealed class WalReader : IAsyncDisposable
 
         await foreach (var msg in _conn.StartReplication(slot, options, cancellationToken))
         {
+            _logger.Information("MSG: {Type}", msg.GetType().Name);
+
             await ProcessMessageAsync(msg, cancellationToken);
             _conn.SetReplicationStatus(msg.WalEnd);
         }
@@ -82,7 +84,7 @@ public sealed class WalReader : IAsyncDisposable
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
 
-        var mapping = _tableMappings.FirstOrDefault(m => m.TableName == rel.RelationName);
+        var mapping = _tableMappings.FirstOrDefault(m => m.Entity == rel.RelationName);
         if (mapping == null)
             return;
 
@@ -107,7 +109,7 @@ public sealed class WalReader : IAsyncDisposable
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
 
-        var mapping = _tableMappings.FirstOrDefault(m => m.TableName == rel.RelationName);
+        var mapping = _tableMappings.FirstOrDefault(m => m.Entity == rel.RelationName);
         if (mapping == null)
             return;
 
