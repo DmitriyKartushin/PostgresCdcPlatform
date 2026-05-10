@@ -1,13 +1,9 @@
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Npgsql;
 using Npgsql.Replication;
 using Npgsql.Replication.PgOutput;
 using Npgsql.Replication.PgOutput.Messages;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
+using PrimeCdcRouter.Mapping;
 
 namespace PrimeCdcRouter.WAL;
 
@@ -15,9 +11,9 @@ public sealed class WalReader : IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly ReplicationSettings _replicationSettings;
-    private readonly List<TableMapping> _tableMappings;
     private readonly KafkaPublisher _kafkaPublisher;
     private readonly Serilog.ILogger _logger;
+    private readonly MappingResolver _resolver;
 
     private LogicalReplicationConnection? _conn;
     private readonly Dictionary<uint, RelationMessage> _relationCache = new();
@@ -25,15 +21,15 @@ public sealed class WalReader : IAsyncDisposable
     public WalReader(
         string connectionString,
         ReplicationSettings replicationSettings,
-        List<TableMapping> tableMappings,
         KafkaPublisher kafkaPublisher,
-        Serilog.ILogger logger)
+        Serilog.ILogger logger,
+        MappingResolver resolver)
     {
         _connectionString = connectionString;
         _replicationSettings = replicationSettings;
-        _tableMappings = tableMappings;
         _kafkaPublisher = kafkaPublisher;
         _logger = logger;
+        _resolver = resolver;
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -50,8 +46,6 @@ public sealed class WalReader : IAsyncDisposable
 
         await foreach (var msg in _conn.StartReplication(slot, options, cancellationToken))
         {
-            _logger.Information("MSG: {Type}", msg.GetType().Name);
-
             await ProcessMessageAsync(msg, cancellationToken);
             _conn.SetReplicationStatus(msg.WalEnd);
         }
@@ -79,12 +73,18 @@ public sealed class WalReader : IAsyncDisposable
         }
     }
 
+    // -------------------------
+    // INSERT
+    // -------------------------
     private async Task HandleInsert(InsertMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
 
-        var mapping = _tableMappings.FirstOrDefault(m => m.Entity == rel.RelationName);
+        var schema = rel.Namespace;
+        var table = rel.RelationName;
+
+        var mapping = _resolver.Resolve(schema, table);
         if (mapping == null)
             return;
 
@@ -92,8 +92,8 @@ public sealed class WalReader : IAsyncDisposable
 
         var cdc = new CdcMessage
         {
-            Product = "prime",
-            Entity = mapping.Entity,
+            Product = schema,
+            Table = table,
             Op = "INSERT",
             Key = ExtractKey(mapping, after),
             Before = null,
@@ -101,15 +101,21 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
-        await _kafkaPublisher.PublishAsync(cdc, ct);
+        await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
+    // -------------------------
+    // UPDATE
+    // -------------------------
     private async Task HandleUpdate(UpdateMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
 
-        var mapping = _tableMappings.FirstOrDefault(m => m.Entity == rel.RelationName);
+        var schema = rel.Namespace;
+        var table = rel.RelationName;
+
+        var mapping = _resolver.Resolve(schema, table);
         if (mapping == null)
             return;
 
@@ -117,8 +123,8 @@ public sealed class WalReader : IAsyncDisposable
 
         var cdc = new CdcMessage
         {
-            Product = "prime",
-            Entity = mapping.Entity,
+            Product = schema,
+            Table = table,
             Op = "UPDATE",
             Key = ExtractKey(mapping, after),
             Before = null,
@@ -126,26 +132,34 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
-        await _kafkaPublisher.PublishAsync(cdc, ct);
+        await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
+    // -------------------------
+    // DELETE
+    // -------------------------
     private Task HandleDelete(DeleteMessage msg, CancellationToken ct)
     {
-        // В Npgsql 10.0.2 DeleteMessage не содержит ни Key, ни OldRow.
-        // Здесь просто фиксируем факт удаления; ключ восстанавливается на стороне потребителя,
-        // если он хранит агрегат и знает lastKnownKey.
-        _logger.Warning("DELETE received for relation {RelationId}, but no key/row is available in Npgsql 10.0.2 API.",
-            msg.Relation.RelationId);
+        if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
+        {
+            _logger.Warning("DELETE received for unknown relation {RelationId}", msg.Relation.RelationId);
+            return Task.CompletedTask;
+        }
 
-        var rel = _relationCache.TryGetValue(msg.Relation.RelationId, out var r) ? r : null;
-        var entity = rel != null
-            ? _tableMappings.FirstOrDefault(m => m.TableName == rel.RelationName)?.Entity
-            : null;
+        var schema = rel.Namespace;
+        var table = rel.RelationName;
+
+        var mapping = _resolver.Resolve(schema, table);
+        if (mapping == null)
+        {
+            _logger.Warning("No mapping found for {Schema}.{Table}", schema, table);
+            return Task.CompletedTask;
+        }
 
         var cdc = new CdcMessage
         {
-            Product = "prime",
-            Entity = entity,
+            Product = schema,
+            Table = table,
             Op = "DELETE",
             Key = null,
             Before = null,
@@ -153,9 +167,12 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
-        return _kafkaPublisher.PublishAsync(cdc, ct);
+        return _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
+    // -------------------------
+    // Helpers
+    // -------------------------
     private static async Task<Dictionary<string, object?>> ExtractRowAsync(
         RelationMessage rel,
         ReplicationTuple tuple,
@@ -188,7 +205,6 @@ public sealed class WalReader : IAsyncDisposable
 
         return key;
     }
-
 
     public async ValueTask DisposeAsync()
     {

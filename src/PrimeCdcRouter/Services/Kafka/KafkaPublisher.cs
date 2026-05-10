@@ -6,12 +6,10 @@ namespace PrimeCdcRouter.Kafka;
 public class KafkaPublisher : IDisposable
 {
     private readonly IProducer<string, string> _producer;
-    private readonly string _topic;
     private readonly Serilog.ILogger _logger;
 
-    public KafkaPublisher(string bootstrapServers, string topic, Serilog.ILogger logger)
+    public KafkaPublisher(string bootstrapServers, Serilog.ILogger logger)
     {
-        _topic = topic;
         _logger = logger;
 
         var config = new ProducerConfig
@@ -29,10 +27,10 @@ public class KafkaPublisher : IDisposable
             .SetErrorHandler((_, e) => _logger.Error("Kafka producer error: {Reason}", e.Reason))
             .Build();
 
-        _logger.Information("Kafka publisher initialized. Topic: {Topic}", _topic);
+        _logger.Information("Kafka publisher initialized");
     }
 
-    public async Task PublishAsync(CdcMessage message, CancellationToken cancellationToken = default)
+    public async Task PublishAsync(CdcMessage message, List<string> topics, CancellationToken cancellationToken = default)
     {
         var key = BuildKey(message);
         var value = CdcSerializer.Serialize(message);
@@ -43,22 +41,30 @@ public class KafkaPublisher : IDisposable
             Value = value
         };
 
-        try
+        foreach (var topic in topics)
         {
-            var result = await _producer.ProduceAsync(_topic, kafkaMessage, cancellationToken);
-            _logger.Debug(
-                "Published CDC message to {Topic}: entity={Entity}, op={Op}, partition={Partition}, offset={Offset}",
-                result.Topic, message.Entity, message.Op, result.Partition, result.Offset);
-        }
-        catch (ProduceException<string, string> ex)
-        {
-            _logger.Error(ex, "Failed to publish CDC message: {Entity}, op={Op}", message.Entity, message.Op);
-            throw;
+            try
+            {
+                var result = await _producer.ProduceAsync(topic, kafkaMessage, cancellationToken);
+
+                _logger.Debug(
+                    "Published CDC message to {Topic}: table={Table}, op={Op}, partition={Partition}, offset={Offset}",
+                    result.Topic, message.Table, message.Op, result.Partition, result.Offset);
+            }
+            catch (ProduceException<string, string> ex)
+            {
+                _logger.Error(ex, "Failed to publish CDC message to {Topic}: table={Table}, op={Op}",
+                    topic, message.Table, message.Op);
+                throw;
+            }
         }
     }
 
     private static string BuildKey(CdcMessage message)
     {
+        if (message.Key == null || message.Key.Count == 0)
+            return string.Empty;
+
         var keyParts = message.Key.Select(kvp => $"{kvp.Key}={kvp.Value}");
         return string.Join(",", keyParts);
     }
