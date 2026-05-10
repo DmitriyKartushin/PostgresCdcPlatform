@@ -1,18 +1,16 @@
 using Npgsql.Replication;
 using Npgsql.Replication.PgOutput;
 using Npgsql.Replication.PgOutput.Messages;
+using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
-using PrimeCdcRouter.Mapping;
-
-namespace PrimeCdcRouter.WAL;
 
 public sealed class WalReader : IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly ReplicationSettings _replicationSettings;
     private readonly KafkaPublisher _kafkaPublisher;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<WalReader> _logger;
     private readonly MappingResolver _resolver;
 
     private LogicalReplicationConnection? _conn;
@@ -22,7 +20,7 @@ public sealed class WalReader : IAsyncDisposable
         string connectionString,
         ReplicationSettings replicationSettings,
         KafkaPublisher kafkaPublisher,
-        Serilog.ILogger logger,
+        ILogger<WalReader> logger,
         MappingResolver resolver)
     {
         _connectionString = connectionString;
@@ -34,7 +32,7 @@ public sealed class WalReader : IAsyncDisposable
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _logger.Information("Starting WAL reader (pgoutput, Npgsql 10.0.2)...");
+        _logger.LogInformation("Starting WAL reader (pgoutput, Npgsql 10.0.2)...");
 
         _conn = new LogicalReplicationConnection(_connectionString);
         await _conn.Open(cancellationToken);
@@ -46,6 +44,8 @@ public sealed class WalReader : IAsyncDisposable
 
         await foreach (var msg in _conn.StartReplication(slot, options, cancellationToken))
         {
+            _logger.LogDebug("WAL MSG: {Type}", msg.GetType().Name);
+
             await ProcessMessageAsync(msg, cancellationToken);
             _conn.SetReplicationStatus(msg.WalEnd);
         }
@@ -56,35 +56,35 @@ public sealed class WalReader : IAsyncDisposable
         switch (msg)
         {
             case RelationMessage rel:
+                _logger.LogDebug("Relation: {Schema}.{Table} (RelId={Id})",
+                    rel.Namespace, rel.RelationName, rel.RelationId);
+
                 _relationCache[rel.RelationId] = rel;
                 break;
 
             case InsertMessage ins:
+                _logger.LogDebug("InsertMessage for RelId={Id}", ins.Relation.RelationId);
                 await HandleInsert(ins, ct);
                 break;
 
             case UpdateMessage upd:
+                _logger.LogDebug("UpdateMessage for RelId={Id}", upd.Relation.RelationId);
                 await HandleUpdate(upd, ct);
                 break;
 
             case DeleteMessage del:
+                _logger.LogDebug("DeleteMessage for RelId={Id}", del.Relation.RelationId);
                 await HandleDelete(del, ct);
                 break;
         }
     }
 
-    // -------------------------
-    // INSERT
-    // -------------------------
     private async Task HandleInsert(InsertMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
 
-        var schema = rel.Namespace;
-        var table = rel.RelationName;
-
-        var mapping = _resolver.Resolve(schema, table);
+        var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
             return;
 
@@ -92,8 +92,8 @@ public sealed class WalReader : IAsyncDisposable
 
         var cdc = new CdcMessage
         {
-            Product = schema,
-            Table = table,
+            Product = rel.Namespace,
+            Table = rel.RelationName,
             Op = "INSERT",
             Key = ExtractKey(mapping, after),
             Before = null,
@@ -101,21 +101,18 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
+        _logger.LogInformation("CDC INSERT {Schema}.{Table} → {Topics}",
+            rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
+
         await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
-    // -------------------------
-    // UPDATE
-    // -------------------------
     private async Task HandleUpdate(UpdateMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
             return;
 
-        var schema = rel.Namespace;
-        var table = rel.RelationName;
-
-        var mapping = _resolver.Resolve(schema, table);
+        var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
             return;
 
@@ -123,8 +120,8 @@ public sealed class WalReader : IAsyncDisposable
 
         var cdc = new CdcMessage
         {
-            Product = schema,
-            Table = table,
+            Product = rel.Namespace,
+            Table = rel.RelationName,
             Op = "UPDATE",
             Key = ExtractKey(mapping, after),
             Before = null,
@@ -132,34 +129,28 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
+        _logger.LogInformation("CDC UPDATE {Schema}.{Table} → {Topics}",
+            rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
+
         await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
-    // -------------------------
-    // DELETE
-    // -------------------------
     private Task HandleDelete(DeleteMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
         {
-            _logger.Warning("DELETE received for unknown relation {RelationId}", msg.Relation.RelationId);
+            _logger.LogWarning("DELETE received for unknown relation {RelationId}", msg.Relation.RelationId);
             return Task.CompletedTask;
         }
 
-        var schema = rel.Namespace;
-        var table = rel.RelationName;
-
-        var mapping = _resolver.Resolve(schema, table);
+        var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
-        {
-            _logger.Warning("No mapping found for {Schema}.{Table}", schema, table);
             return Task.CompletedTask;
-        }
 
         var cdc = new CdcMessage
         {
-            Product = schema,
-            Table = table,
+            Product = rel.Namespace,
+            Table = rel.RelationName,
             Op = "DELETE",
             Key = null,
             Before = null,
@@ -167,8 +158,18 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
+        _logger.LogInformation("CDC DELETE {Schema}.{Table} → {Topics}",
+            rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
+
         return _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_conn != null)
+            await _conn.DisposeAsync();
+    }
+
 
     // -------------------------
     // Helpers
@@ -204,11 +205,5 @@ public sealed class WalReader : IAsyncDisposable
         }
 
         return key;
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_conn != null)
-            await _conn.DisposeAsync();
     }
 }

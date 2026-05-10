@@ -11,7 +11,7 @@ public class CdcSerializerTests
         var message = new CdcMessage
         {
             Product = "prime",
-            Entity = "contracts",
+            Table = "contracts",
             Op = "INSERT",
             Key = new Dictionary<string, object> { { "contract_id", 123 } },
             After = new Dictionary<string, object?>
@@ -52,7 +52,7 @@ public class CdcSerializerTests
 
         // Assert
         Assert.Equal("prime", message.Product);
-        Assert.Equal("contracts", message.Entity);
+        Assert.Equal("contracts", message.Table);
         Assert.Equal("INSERT", message.Op);
         Assert.Equal("123", message.Key["contract_id"].ToString());
         Assert.Equal(1715012345678, message.TsMs);
@@ -111,7 +111,7 @@ public class CdcSerializerTests
         var original = new CdcMessage
         {
             Product = "prime",
-            Entity = "accounts",
+            Table = "accounts",
             Op = "UPDATE",
             Key = new Dictionary<string, object> { { "account_id", 999 } },
             Before = new Dictionary<string, object?> { { "account_id", 999 }, { "status", "inactive" } },
@@ -125,7 +125,7 @@ public class CdcSerializerTests
 
         // Assert
         Assert.Equal(original.Product, deserialized.Product);
-        Assert.Equal(original.Entity, deserialized.Entity);
+        Assert.Equal(original.Table, deserialized.Table);
         Assert.Equal(original.Op, deserialized.Op);
         Assert.Equal(original.TsMs, deserialized.TsMs);
         Assert.Equal(original.Key.Count, deserialized.Key.Count);
@@ -148,7 +148,7 @@ public class CdcSerializerTests
         var message = new CdcMessage
         {
             Product = "prime",
-            Entity = "contracts",
+            Table = "contracts",
             Op = "INSERT"
         };
 

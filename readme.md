@@ -232,34 +232,68 @@ legacy.cdc
 ```yaml
 mapping:
   prime:
+    _topic: ["prime.cdc"]
 
     contracts:
-      entity: "contracts"
+      topic: []
       key: ["contract_id"]
+      exclude: []
+
+    contract_statuses:
+      topic: []
+      key: ["status_id"]
+      exclude: []
 
     participants:
-      entity: "participants"
+      topic: []
       key: ["participant_id"]
+      exclude: []
 
     beneficiaries:
-      entity: "beneficiaries"
+      topic: []
       key: ["beneficiary_id"]
+      exclude: []
 
     accounts:
-      entity: "accounts"
+      topic: []
       key: ["account_id"]
+      exclude: []
+
+    account_balances:
+      topic: []
+      key: ["balance_id"]
+      exclude: []
 
     operations:
-      entity: "operations"
+      topic: []
       key: ["operation_id"]
+      exclude: []
+
+    operation_items:
+      topic: []
+      key: ["item_id"]
+      exclude: []
 
     payments:
-      entity: "payments"
+      topic: []
       key: ["payment_id"]
+      exclude: []
+
+    payment_statuses:
+    topic: []
+      key: ["status_id"]
+      exclude: []
 
     requests:
-      entity: "requests"
+      topic: []
       key: ["request_id"]
+      exclude: []
+
+    request_statuses:
+     topic: []
+      key: ["status_id"]
+      exclude: []
+
 ```
 
 ---

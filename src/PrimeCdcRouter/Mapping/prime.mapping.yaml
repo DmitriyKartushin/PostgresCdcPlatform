@@ -1,73 +1,64 @@
 mapping:
   prime:
-    contracts:
-      entity: "contracts"
-      key: ["contract_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "contract_id"
+    defaultTopic: ["prime.cdc"]
 
-    contract_statuses:
-      entity: "contract_statuses"
-      key: ["status_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "contract_id"
+    tables:
+      contracts:
+        topic: [ ]
+        key: [ "contract_id" ]
+        exclude: [ ]
 
-    participants:
-      entity: "participants"
-      key: ["participant_id"]
-      aggregate_type: "participant"
-      aggregate_id_column: "participant_id"
+      contract_statuses:
+        topic: [ ]
+        key: [ "status_id" ]
+        exclude: [ ]
 
-    beneficiaries:
-      entity: "beneficiaries"
-      key: ["beneficiary_id"]
-      aggregate_type: "participant"
-      aggregate_id_column: "participant_id"
+      participants:
+        topic: [ ]
+        key: [ "participant_id" ]
+        exclude: [ ]
 
-    accounts:
-      entity: "accounts"
-      key: ["account_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "contract_id"
+      beneficiaries:
+        topic: [ ]
+        key: [ "beneficiary_id" ]
+        exclude: [ ]
 
-    account_balances:
-      entity: "account_balances"
-      key: ["balance_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "account_id"
+      accounts:
+        topic: [ ]
+        key: [ "account_id" ]
+        exclude: [ ]
 
-    operations:
-      entity: "operations"
-      key: ["operation_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "contract_id"
+      account_balances:
+        topic: [ ]
+        key: [ "balance_id" ]
+        exclude: [ ]
 
-    operation_items:
-      entity: "operation_items"
-      key: ["item_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "operation_id"
+      operations:
+        topic: [ ]
+        key: [ "operation_id" ]
+        exclude: [ ]
 
-    payments:
-      entity: "payments"
-      key: ["payment_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "operation_id"
+      operation_items:
+        topic: [ ]
+        key: [ "item_id" ]
+        exclude: [ ]
 
-    payment_statuses:
-      entity: "payment_statuses"
-      key: ["status_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "payment_id"
+      payments:
+        topic: [ ]
+        key: [ "payment_id" ]
+        exclude: [ ]
 
-    requests:
-      entity: "requests"
-      key: ["request_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "contract_id"
+      payment_statuses:
+        topic: [ ]
+        key: [ "status_id" ]
+        exclude: [ ]
 
-    request_statuses:
-      entity: "request_statuses"
-      key: ["status_id"]
-      aggregate_type: "contract"
-      aggregate_id_column: "request_id"
+      requests:
+        topic: [ ]
+        key: [ "request_id" ]
+        exclude: [ ]
+
+      request_statuses:
+        topic: [ ]
+        key: [ "status_id" ]
+        exclude: [ ]

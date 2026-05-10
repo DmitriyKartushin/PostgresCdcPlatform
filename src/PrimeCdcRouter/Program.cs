@@ -1,62 +1,65 @@
 using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
-using PrimeCdcRouter.WAL;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
     .MinimumLevel.Information()
     .CreateLogger();
-
+ 
 try
 {
     Log.Information("Starting PrimeCdcRouter...");
 
     var builder = Host.CreateApplicationBuilder(args);
 
-    // Bind configuration to CdcSettings using standard .NET configuration system
+    // 1. Загружаем CdcSettings из appsettings.json
     var cdcSettings = new CdcSettings();
     builder.Configuration.Bind(cdcSettings);
 
-    // Load YAML mapping
-    var mappingPath = Path.Combine(AppContext.BaseDirectory, "Mapping", "prime.mapping.yaml");
-    var mappingContent = File.ReadAllText(mappingPath);
-    
-    var deserializer = new YamlDotNet.Serialization.DeserializerBuilder()
-        .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.UnderscoredNamingConvention.Instance)
-        .Build();
-    var mappingRoot = deserializer.Deserialize<System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, TableMapping>>>>(mappingContent);
-    var tableMappings = mappingRoot["mapping"]["prime"].Values.ToList();
-
-    Log.Information("Loaded {Count} table mappings", tableMappings.Count);
-
-    // Register services
+    // 2. Регистрируем настройки
     builder.Services.AddSingleton(cdcSettings);
-    builder.Services.AddSingleton(tableMappings);
 
+    // 3. KafkaPublisher (без topic)
     builder.Services.AddSingleton<KafkaPublisher>(sp =>
     {
         var settings = sp.GetRequiredService<CdcSettings>();
         return new KafkaPublisher(
             settings.Kafka.BootstrapServers,
-            settings.Kafka.Topic,
             Log.Logger);
     });
 
+    // 4. MappingResolver (через MappingLoader)
+    builder.Services.AddSingleton<MappingResolver>(sp =>
+    {
+        var settings = sp.GetRequiredService<CdcSettings>();
+        var logger = sp.GetRequiredService<ILogger<MappingResolver>>();
+
+        var loader = new MappingLoader(settings.MappingFilePath);
+        var root = loader.Load();
+
+        return new MappingResolver(root.Mapping, logger);
+    });
+
+    // 5. WalReader
     builder.Services.AddSingleton<WalReader>(sp =>
     {
         var settings = sp.GetRequiredService<CdcSettings>();
-        var mappings = sp.GetRequiredService<List<TableMapping>>();
         var publisher = sp.GetRequiredService<KafkaPublisher>();
+        var resolver = sp.GetRequiredService<MappingResolver>();
+        var logger = sp.GetRequiredService<ILogger<WalReader>>();
+
         return new WalReader(
             settings.ConnectionStrings.Postgres,
             settings.Replication,
-            mappings,
             publisher,
-            Log.Logger);
+            logger,
+            resolver);
     });
+    ;
 
+    // 6. Hosted service
     builder.Services.AddHostedService<CdcRouterHostedService>();
 
     var host = builder.Build();

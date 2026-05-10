@@ -7,8 +7,8 @@ public class CdcMessage
     [JsonPropertyName("product")]
     public string Product { get; set; } = "prime";
 
-    [JsonPropertyName("entity")]
-    public string Entity { get; set; } = string.Empty;
+    [JsonPropertyName("table")]
+    public string Table { get; set; } = string.Empty;
 
     [JsonPropertyName("op")]
     public string Op { get; set; } = string.Empty; // INSERT, UPDATE, DELETE

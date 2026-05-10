@@ -76,7 +76,7 @@ public class WalReaderParsingTests
         // Assert
         Assert.NotNull(result);
         Assert.Equal("prime", result!.Product);
-        Assert.Equal("contracts", result.Entity);
+        Assert.Equal("contracts", result.Table);
         Assert.Equal("INSERT", result.Op);
         Assert.Equal("1", result.Key["contract_id"].ToString());
         Assert.NotNull(result.After);
@@ -100,7 +100,7 @@ public class WalReaderParsingTests
         // Assert
         Assert.NotNull(result);
         Assert.Equal("prime", result!.Product);
-        Assert.Equal("payments", result.Entity);
+        Assert.Equal("payments", result.Table);
         Assert.Equal("DELETE", result.Op);
         Assert.NotNull(result.Before);
         Assert.Equal("123", result.Before!["payment_id"].ToString());
@@ -215,7 +215,7 @@ public class WalReaderParsingTests
 
         // Assert
         Assert.NotNull(result);
-        Assert.Equal("participants", result!.Entity);
+        Assert.Equal("participants", result!.Table);
     }
 
     [Fact]
@@ -267,7 +267,7 @@ public class WalReaderParsingTests
 
         // Assert
         Assert.NotNull(result);
-        Assert.Equal("accounts", result!.Entity);
+        Assert.Equal("accounts", result!.Table);
     }
 
     [Fact]

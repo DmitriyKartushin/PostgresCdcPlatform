@@ -5,6 +5,8 @@ public class CdcSettings
     public ConnectionStrings ConnectionStrings { get; set; } = new();
     public KafkaSettings Kafka { get; set; } = new();
     public ReplicationSettings Replication { get; set; } = new();
+    
+    public string MappingFilePath { get; set; } = string.Empty;
 }
 
 public class ConnectionStrings
