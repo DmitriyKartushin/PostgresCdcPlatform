@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Shared/Shared.csproj" />
     <Project Path="src/AggregateEventPublisher/AggregateEventPublisher.csproj" />
     <Project Path="src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj" />
     <Project Path="src/PrimeCdcRouter/PrimeCdcRouter.csproj" />

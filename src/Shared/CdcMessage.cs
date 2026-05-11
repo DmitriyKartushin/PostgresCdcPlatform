@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace PrimeCdcRouter;
+namespace Shared;
 
 public class CdcMessage
 {
@@ -9,6 +9,16 @@ public class CdcMessage
 
     [JsonPropertyName("table")]
     public string Table { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Alias for Table. Use this property for backward compatibility with AggregateEventPublisher and KafkaDbSinkRouter.
+    /// </summary>
+    [JsonPropertyName("entity")]
+    public string Entity
+    {
+        get => Table;
+        set => Table = value;
+    }
 
     [JsonPropertyName("op")]
     public string Op { get; set; } = string.Empty; // INSERT, UPDATE, DELETE
@@ -25,4 +35,3 @@ public class CdcMessage
     [JsonPropertyName("ts_ms")]
     public long TsMs { get; set; }
 }
-

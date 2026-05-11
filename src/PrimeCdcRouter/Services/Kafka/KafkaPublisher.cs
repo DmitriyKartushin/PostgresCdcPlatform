@@ -1,14 +1,15 @@
 using Confluent.Kafka;
 using PrimeCdcRouter.Serialization;
+using Shared;
 
 namespace PrimeCdcRouter.Kafka;
 
 public class KafkaPublisher : IDisposable
 {
     private readonly IProducer<string, string> _producer;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<KafkaPublisher> _logger;
 
-    public KafkaPublisher(string bootstrapServers, Serilog.ILogger logger)
+    public KafkaPublisher(string bootstrapServers, ILogger<KafkaPublisher> logger)
     {
         _logger = logger;
 
@@ -24,10 +25,10 @@ public class KafkaPublisher : IDisposable
         };
 
         _producer = new ProducerBuilder<string, string>(config)
-            .SetErrorHandler((_, e) => _logger.Error("Kafka producer error: {Reason}", e.Reason))
+            .SetErrorHandler((_, e) => _logger.LogError("Kafka producer error: {Reason}", e.Reason))
             .Build();
 
-        _logger.Information("Kafka publisher initialized");
+        _logger.LogInformation("Kafka publisher initialized");
     }
 
     public async Task PublishAsync(CdcMessage message, List<string> topics, CancellationToken cancellationToken = default)
@@ -47,13 +48,13 @@ public class KafkaPublisher : IDisposable
             {
                 var result = await _producer.ProduceAsync(topic, kafkaMessage, cancellationToken);
 
-                _logger.Debug(
+                _logger.LogDebug(
                     "Published CDC message to {Topic}: table={Table}, op={Op}, partition={Partition}, offset={Offset}",
                     result.Topic, message.Table, message.Op, result.Partition, result.Offset);
             }
             catch (ProduceException<string, string> ex)
             {
-                _logger.Error(ex, "Failed to publish CDC message to {Topic}: table={Table}, op={Op}",
+                _logger.LogError(ex, "Failed to publish CDC message to {Topic}: table={Table}, op={Op}",
                     topic, message.Table, message.Op);
                 throw;
             }

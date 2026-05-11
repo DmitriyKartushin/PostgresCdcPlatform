@@ -2,6 +2,8 @@ using System.Text.Json;
 using Confluent.Kafka;
 using KafkaDbSinkRouter.Writers;
 using Serilog;
+using Shared;
+using ILogger = Serilog.ILogger;
 
 namespace KafkaDbSinkRouter;
 
@@ -12,7 +14,7 @@ public class CdcConsumerService : BackgroundService
 {
     private readonly IConsumer<string, string> _consumer;
     private readonly IntegrationWriter _integrationWriter;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<CdcConsumerService> _logger;
     private readonly List<string> _topics;
 
     public CdcConsumerService(
@@ -20,7 +22,7 @@ public class CdcConsumerService : BackgroundService
         string groupId,
         List<string> topics,
         IntegrationWriter integrationWriter,
-        Serilog.ILogger logger)
+        ILogger<CdcConsumerService> logger)
     {
         _integrationWriter = integrationWriter;
         _logger = logger;
@@ -35,19 +37,19 @@ public class CdcConsumerService : BackgroundService
         };
 
         _consumer = new ConsumerBuilder<string, string>(config)
-            .SetErrorHandler((_, e) => _logger.Error("Kafka consumer error: {Reason}", e.Reason))
+            .SetErrorHandler((_, e) => _logger.LogError("Kafka consumer error: {Reason}", e.Reason))
             .SetPartitionsAssignedHandler((_, partitions) =>
             {
-                _logger.Information("Partitions assigned: {Partitions}", string.Join(", ", partitions));
+                _logger.LogInformation("Partitions assigned: {Partitions}", string.Join(", ", partitions));
             })
             .Build();
 
-        _logger.Information("CdcConsumerService initialized. Topics: {Topics}", string.Join(", ", topics));
+        _logger.LogInformation("CdcConsumerService initialized. Topics: {Topics}", string.Join(", ", topics));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.Information("CdcConsumerService starting...");
+        _logger.LogInformation("CdcConsumerService starting...");
 
         _consumer.Subscribe(_topics);
 
@@ -64,13 +66,13 @@ public class CdcConsumerService : BackgroundService
                 }
                 catch (ConsumeException ex)
                 {
-                    _logger.Error(ex, "Consume error occurred");
+                    _logger.LogError(ex, "Consume error occurred");
                 }
             }
         }
         catch (OperationCanceledException)
         {
-            _logger.Information("CdcConsumerService cancelled");
+            _logger.LogInformation("CdcConsumerService cancelled");
         }
         finally
         {
@@ -85,7 +87,7 @@ public class CdcConsumerService : BackgroundService
             var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value);
             if (cdcMessage == null)
             {
-                _logger.Warning("Failed to deserialize CDC message: {Value}", message.Value);
+                _logger.LogWarning("Failed to deserialize CDC message: {Value}", message.Value);
                 return;
             }
 
@@ -93,7 +95,7 @@ public class CdcConsumerService : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.Error(ex, "Failed to process message: {Key}", message.Key);
+            _logger.LogInformation(ex, "Failed to process message: {Key}", message.Key);
         }
     }
 }

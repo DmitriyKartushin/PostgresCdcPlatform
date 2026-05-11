@@ -7,9 +7,9 @@ namespace KafkaDbSinkRouter.Repositories;
 public class IntegrationRepository : IIntegrationRepository
 {
     private readonly string _connectionString;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<IntegrationRepository> _logger;
 
-    public IntegrationRepository(string connectionString, Serilog.ILogger logger)
+    public IntegrationRepository(string connectionString, ILogger<IntegrationRepository> logger)
     {
         _connectionString = connectionString;
         _logger = logger;
@@ -56,7 +56,7 @@ public class IntegrationRepository : IIntegrationRepository
 
         await conn.ExecuteAsync(sql, parameters).WaitAsync(ct);
         
-        _logger.Debug("Upserted {Schema}.{Table} with key={Key}", schema, tableName, string.Join(",", key));
+        _logger.LogDebug("Upserted {Schema}.{Table} with key={Key}", schema, tableName, string.Join(",", key));
     }
 
     public async Task DeleteAsync(string schema, string tableName, Dictionary<string, object> key, CancellationToken ct = default)
@@ -79,6 +79,6 @@ public class IntegrationRepository : IIntegrationRepository
 
         await conn.ExecuteAsync(sql, parameters).WaitAsync(ct);
         
-        _logger.Debug("Deleted {Schema}.{Table} with key={Key}", schema, tableName, string.Join(",", key));
+        _logger.LogDebug("Deleted {Schema}.{Table} with key={Key}", schema, tableName, string.Join(",", key));
     }
 }

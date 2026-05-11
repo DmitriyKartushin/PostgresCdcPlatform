@@ -1,5 +1,7 @@
 using KafkaDbSinkRouter.Repositories;
 using Serilog;
+using Shared;
+using ILogger = Serilog.ILogger;
 
 namespace KafkaDbSinkRouter.Writers;
 
@@ -9,9 +11,9 @@ namespace KafkaDbSinkRouter.Writers;
 public class IntegrationWriter
 {
     private readonly IIntegrationRepository _repository;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<IntegrationWriter> _logger;
 
-    public IntegrationWriter(IIntegrationRepository repository, Serilog.ILogger logger)
+    public IntegrationWriter(IIntegrationRepository repository, ILogger<IntegrationWriter> logger)
     {
         _repository = repository;
         _logger = logger;
@@ -37,7 +39,7 @@ public class IntegrationWriter
                     break;
 
                 default:
-                    _logger.Warning("Unknown operation: {Op}", message.Op);
+                    _logger.LogWarning("Unknown operation: {Op}", message.Op);
                     break;
             }
             
@@ -45,7 +47,7 @@ public class IntegrationWriter
         }
         catch (Exception ex)
         {
-            _logger.Error(ex, "Failed to write CDC message: {Entity}, op={Op}", message.Entity, message.Op);
+            _logger.LogError(ex, "Failed to write CDC message: {Entity}, op={Op}", message.Entity, message.Op);
             throw;
         }
     }
@@ -67,7 +69,7 @@ public class IntegrationWriter
     {
         var entityKey = string.Join(",", message.Key.Select(kvp => $"{kvp.Key}={kvp.Value}"));
         
-        _logger.Information(
+        _logger.LogInformation(
             "CDC synced: product={Product} entity={Entity} key={EntityKey} op={Op}",
             message.Product,
             message.Entity,

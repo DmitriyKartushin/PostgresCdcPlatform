@@ -17,44 +17,38 @@ try
 
     var builder = Host.CreateApplicationBuilder(args);
 
-    // Load YAML settings
-    var yamlPath = Path.Combine(AppContext.BaseDirectory, "appsettings.yaml");
-    var yamlContent = File.ReadAllText(yamlPath);
+    var appSettings = new AppSettings();
+    builder.Configuration.Bind(appSettings);
 
-    var deserializer = new DeserializerBuilder()
-        .WithNamingConvention(UnderscoredNamingConvention.Instance)
-        .Build();
+    builder.Services.AddSingleton(appSettings);
 
-    var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent);
-
-    // Extract settings
-    var connectionString = yamlRoot["connection_string"]?.ToString() ?? string.Empty;
-    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(
-        yamlRoot["kafka"].ToString()!);
-
+    
     // Register services
-    builder.Services.AddSingleton(kafkaSettings);
+    builder.Services.AddSingleton(appSettings.Kafka);
     builder.Services.AddSingleton<IIntegrationRepository, IntegrationRepository>(sp =>
     {
-        return new IntegrationRepository(connectionString, Log.Logger);
+        var logger = sp.GetRequiredService<ILogger<IntegrationRepository>>();
+        return new IntegrationRepository(appSettings.ConnectionString, logger);
     });
 
     builder.Services.AddSingleton<IntegrationWriter>(sp =>
     {
         var repository = sp.GetRequiredService<IIntegrationRepository>();
-        return new IntegrationWriter(repository, Log.Logger);
+        var logger = sp.GetRequiredService<ILogger<IntegrationWriter>>();
+        return new IntegrationWriter(repository, logger);
     });
 
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
         var integrationWriter = sp.GetRequiredService<IntegrationWriter>();
+        var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
         return new CdcConsumerService(
             settings.BootstrapServers,
             settings.GroupId,
             settings.Topics,
             integrationWriter,
-            Log.Logger);
+            logger);
     });
 
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());

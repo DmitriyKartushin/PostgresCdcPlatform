@@ -19,9 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="appsettings.yaml">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
+    <ProjectReference Include="..\Shared\Shared.csproj" />
   </ItemGroup>
 
 </Project>

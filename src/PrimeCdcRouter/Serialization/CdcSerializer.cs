@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Shared;
 
 namespace PrimeCdcRouter.Serialization;
 
