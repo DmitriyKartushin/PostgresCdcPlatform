@@ -12,6 +12,12 @@ namespace KafkaDbSinkRouter;
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly IConsumer<string, string> _consumer;
     private readonly IntegrationWriter _integrationWriter;
     private readonly ILogger<CdcConsumerService> _logger;
@@ -84,18 +90,22 @@ public class CdcConsumerService : BackgroundService
     {
         try
         {
-            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value);
+            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
             if (cdcMessage == null)
             {
                 _logger.LogWarning("Failed to deserialize CDC message: {Value}", message.Value);
                 return;
             }
 
+            _logger.LogDebug("Deserialized CDC message: product={Product} table={Table} op={Op} afterCount={AfterCount}",
+                cdcMessage.Product, cdcMessage.Table, cdcMessage.Op,
+                cdcMessage.After?.Count ?? 0);
+
             await _integrationWriter.WriteAsync(cdcMessage, cancellationToken);
         }
         catch (Exception ex)
         {
-            _logger.LogInformation(ex, "Failed to process message: {Key}", message.Key);
+            _logger.LogError(ex, "Failed to process message: {Key}", message.Key);
         }
     }
 }

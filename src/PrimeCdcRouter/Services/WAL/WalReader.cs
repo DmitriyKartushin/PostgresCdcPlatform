@@ -89,7 +89,7 @@ public sealed class WalReader : IAsyncDisposable
         if (mapping == null)
             return;
 
-        var after = await ExtractRowAsync(rel, msg.NewRow, ct);
+        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
         var cdc = new CdcMessage
         {
@@ -117,7 +117,7 @@ public sealed class WalReader : IAsyncDisposable
         if (mapping == null)
             return;
 
-        var after = await ExtractRowAsync(rel, msg.NewRow, ct);
+        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
         var cdc = new CdcMessage
         {
@@ -178,7 +178,8 @@ public sealed class WalReader : IAsyncDisposable
     private static async Task<Dictionary<string, object?>> ExtractRowAsync(
         RelationMessage rel,
         ReplicationTuple tuple,
-        CancellationToken ct)
+        CancellationToken ct,
+        List<string> excludeColumns)
     {
         var dict = new Dictionary<string, object?>();
         var index = 0;
@@ -186,7 +187,17 @@ public sealed class WalReader : IAsyncDisposable
         await foreach (var value in tuple.WithCancellation(ct))
         {
             var col = rel.Columns[index];
-            dict[col.ColumnName] = value.Get<string?>();
+            
+            // Пропускаем колонки, указанные в Exclude
+            if (excludeColumns.Contains(col.ColumnName))
+            {
+                index++;
+                continue;
+            }
+            
+            // ВАЖНО: value.Get<string?>() возвращает ValueTask<string?>, который нужно await'ить
+            // Без await ValueTask сериализуется как объект с свойствами IsCanceled, IsCompleted и т.д.
+            dict[col.ColumnName] = await value.Get<string?>();
             index++;
         }
 

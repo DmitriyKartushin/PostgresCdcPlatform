@@ -6,7 +6,7 @@ mapping:
       contracts:
         topic: [ ]
         key: [ "contract_id" ]
-        exclude: [ ]
+        exclude: [ "contract_id"]
 
       contract_statuses:
         topic: [ ]

@@ -30,8 +30,11 @@ public class IntegrationWriter
             switch (message.Op.ToUpperInvariant())
             {
                 case "INSERT":
+                    await InsertAsync(message, cancellationToken);
+                    break;
+
                 case "UPDATE":
-                    await UpsertAsync(message, cancellationToken);
+                    await UpdateAsync(message, cancellationToken);
                     break;
 
                 case "DELETE":
@@ -52,12 +55,20 @@ public class IntegrationWriter
         }
     }
 
-    private async Task UpsertAsync(CdcMessage message, CancellationToken ct)
+    private async Task InsertAsync(CdcMessage message, CancellationToken ct)
     {
         var data = message.After ?? message.Before;
         if (data == null || data.Count == 0) return;
 
-        await _repository.UpsertAsync(message.Product, message.Entity, data, message.Key, ct);
+        await _repository.InsertAsync(message.Product, message.Entity, data, message.Key, ct);
+    }
+
+    private async Task UpdateAsync(CdcMessage message, CancellationToken ct)
+    {
+        var data = message.After ?? message.Before;
+        if (data == null || data.Count == 0) return;
+
+        await _repository.UpdateAsync(message.Product, message.Entity, data, message.Key, ct);
     }
 
     private async Task DeleteAsync(CdcMessage message, CancellationToken ct)

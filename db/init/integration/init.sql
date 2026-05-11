@@ -50,7 +50,7 @@ GO
 -------------------------
 CREATE TABLE prime.contracts (
     contract_id BIGINT IDENTITY(1,1) PRIMARY KEY,
-    product_code VARCHAR(50) NOT NULL,
+    product_code NVARCHAR(MAX) NOT NULL,
     participant_id BIGINT NOT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'active',
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),

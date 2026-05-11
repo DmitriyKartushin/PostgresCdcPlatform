@@ -28,96 +28,47 @@ services:
       timeout: 5s
       retries: 5
 
-  # flex-db:
-  #   image: postgres:16
-  #   environment:
-  #     POSTGRES_DB: flex_db
-  #     POSTGRES_HOST_AUTH_METHOD: trust
-  #     POSTGRES_INITDB_ARGS: "--data-checksums"
-  #   command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
-  #   container_name: flex-db
-  #   volumes:
-  #     - flex-data:/var/lib/postgresql/data
-  #     - ./db/init/flex:/docker-entrypoint-initdb.d
-  #   ports:
-  #     - "5434:5432"
-  #   networks:
-  #     - cdc-network
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U flex_user -d flex_db"]
-  #     interval: 5s
-  #     timeout: 5s
-  #     retries: 5
 
-  # legacy-db:
-  #   image: postgres:16
-  #   environment:
-  #     POSTGRES_DB: legacy_db
-  #     POSTGRES_HOST_AUTH_METHOD: trust
-  #     POSTGRES_INITDB_ARGS: "--data-checksums"
-  #   command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
-  #   container_name: legacy-db
-  #   volumes:
-  #     - legacy-data:/var/lib/postgresql/data
-  #     - ./db/init/legacy:/docker-entrypoint-initdb.d
-  #   ports:
-  #     - "5435:5432"
-  #   networks:
-  #     - cdc-network
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U legacy_user -d legacy_db"]
-  #     interval: 5s
-  #     timeout: 5s
-  #     retries: 5
+ # Zookeeper для Kafka
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - cdc-network
 
   # ============================================
-  # Kafka (KRaft mode - no Zookeeper)
+  # Kafka
   # ============================================
 
   kafka:
-    image: confluentinc/cp-kafka:7.5.0
-    container_name: kafka
-    environment:
-      KAFKA_ENABLE_KRAFT: "true"
-
-      # ОБЯЗАТЕЛЬНО
-      KAFKA_KRAFT_CLUSTER_ID: "abcdefghijklmnopqrstuv"
-
-      KAFKA_CFG_NODE_ID: 1
-      KAFKA_CFG_PROCESS_ROLES: broker,controller
-      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-
-      KAFKA_CFG_LISTENERS: PLAINTEXT://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092,CONTROLLER://0.0.0.0:9093
-      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://host.docker.internal:19092
-      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
-
-      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
-
-      KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_CFG_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-
+    image: confluentinc/cp-kafka:7.4.0
+    depends_on:
+      - zookeeper
     ports:
       - "9092:9092"
-      - "19092:19092"
-
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - cdc-network
     healthcheck:
-      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
       interval: 10s
       timeout: 5s
-      retries: 10
-      start_period: 20s
-
-
+      retries: 5
 
   # ============================================
   # Kafka Init - Create Topics
   # ============================================
 
   kafka-init:
-    image: confluentinc/cp-kafka:7.5.0
+    image: confluentinc/cp-kafka:7.4.0
     container_name: kafka-init
     depends_on:
       kafka:
@@ -125,9 +76,9 @@ services:
     command: >
       bash -c "
         echo 'Creating CDC topics...' &&
-        kafka-topics --create --if-not-exists --bootstrap-server kafka:9092 --topic prime.cdc --partitions 3 --replication-factor 1 &&
-        kafka-topics --create --if-not-exists --bootstrap-server kafka:9092 --topic flex.cdc --partitions 3 --replication-factor 1 &&
-        kafka-topics --create --if-not-exists --bootstrap-server kafka:9092 --topic legacy.cdc --partitions 3 --replication-factor 1 &&
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic prime.cdc --partitions 3 --replication-factor 1 &&
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic flex.cdc --partitions 3 --replication-factor 1 &&
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic legacy.cdc --partitions 3 --replication-factor 1 &&
         echo 'Topics created successfully' &&
         kafka-topics --list --bootstrap-server kafka:9092
       "
@@ -154,96 +105,32 @@ services:
     restart: unless-stopped
 
 
-  # ============================================
-  # CDC Services (PrimeCdcRouter, KafkaDbSinkRouter, AggregateEventPublisher)
-  # ============================================
-
-  # prime-cdc-router:
-  #   image: mcr.microsoft.com/dotnet/sdk:10.0
-  #   container_name: prime-cdc-router
-  #   depends_on:
-  #     prime-db:
-  #       condition: service_healthy
-  #     kafka:
-  #       condition: service_healthy
-  #   command: >
-  #     bash -c "
-  #       mkdir -p /app/Settings &&
-  #       cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
-  #       cp -r /app/Mapping /app/Settings/Mapping &&
-  #       cd /app && dotnet run
-  #     "
-  #   working_dir: /app
-  #   volumes:
-  #     - ./src/PrimeCdcRouter:/app
-  #   environment:
-  #     - ASPNETCORE_ENVIRONMENT=Production
-  #   networks:
-  #     - cdc-network
-
-  # kafka-db-sink-router:
-  #   image: mcr.microsoft.com/dotnet/sdk:10.0
-  #   container_name: kafka-db-sink-router
-  #   depends_on:
-  #     kafka:
-  #       condition: service_healthy
-  #     integration-db:
-  #       condition: service_healthy
-  #   command: >
-  #     bash -c "
-  #       mkdir -p /app/Settings &&
-  #       cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
-  #       cd /app && dotnet run
-  #     "
-  #   working_dir: /app
-  #   volumes:
-  #     - ./src/KafkaDbSinkRouter:/app
-  #   environment:
-  #     - ASPNETCORE_ENVIRONMENT=Production
-  #   networks:
-  #     - cdc-network
-
-  # aggregate-event-publisher:
-  #   image: mcr.microsoft.com/dotnet/sdk:10.0
-  #   container_name: aggregate-event-publisher
-  #   depends_on:
-  #     prime-db:
-  #       condition: service_healthy
-  #     kafka:
-  #       condition: service_healthy
-  #   command: >
-  #     bash -c "
-  #       mkdir -p /app/Settings &&
-  #       cp /app/appsettings.yaml /app/Settings/appsettings.yaml &&
-  #       cd /app && dotnet run --no-build
-  #     "
-  #   working_dir: /app
-  #   volumes:
-  #     - ./src/AggregateEventPublisher:/app
-  #   environment:
-  #     - ASPNETCORE_ENVIRONMENT=Production
-  #   networks:
-  #     - cdc-network
-
   # # ============================================
   # # Integration Database (MSSQL)
   # # ============================================
   integration-db:
-    container_name: integration-db
-    user: root
     image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: integration-db
     environment:
       ACCEPT_EULA: "Y"
-      SA_PASSWORD: "IntegrationPass123!"
+      MSSQL_SA_PASSWORD: "IntegrationPass123!"
+      MSSQL_PID: "Developer"
     ports:
       - "1433:1433"
-
+    volumes:
+      - integration-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P IntegrationPass123! -Q \"SELECT 1\" -C"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - cdc-network
 
 
 volumes:
   prime-data:
-  flex-data:
-  legacy-data:
   kafka-data:
   integration-data:
 
