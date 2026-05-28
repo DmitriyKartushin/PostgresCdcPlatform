@@ -1,53 +1,51 @@
-------------------------------------------------------------
--- 0. CREATE DATABASE
-------------------------------------------------------------
-IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'integration')
-BEGIN
-    CREATE DATABASE integration;
-END
-GO
+-- 0. CREATE DATABASE (executed in master context by entrypoint)
+-- Note: Database creation is handled by entrypoint script
 
 ------------------------------------------------------------
--- 1. CREATE USER
+-- 1. CREATE USER (executed in master context)
 ------------------------------------------------------------
-USE master;
-GO
-
 IF NOT EXISTS (SELECT * FROM sys.server_principals WHERE name = 'cdc_user')
 BEGIN
     CREATE LOGIN cdc_user WITH PASSWORD = 'CdcUserPass123!';
 END
 GO
 
-USE integration;
-GO
-
+------------------------------------------------------------
+-- 2. CREATE SCHEMA AND USER IN INTEGRATION DB
+------------------------------------------------------------
 IF NOT EXISTS (SELECT * FROM sys.database_principals WHERE name = 'cdc_user')
 BEGIN
     CREATE USER cdc_user FOR LOGIN cdc_user;
 END
 GO
 
-ALTER ROLE db_owner ADD MEMBER cdc_user;
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.database_role_members drm
+    JOIN sys.database_principals r ON r.principal_id = drm.role_principal_id
+    JOIN sys.database_principals m ON m.principal_id = drm.member_principal_id
+    WHERE r.name = 'db_owner' AND m.name = 'cdc_user'
+)
+BEGIN
+    ALTER ROLE db_owner ADD MEMBER cdc_user;
+END
 GO
 
 ------------------------------------------------------------
--- 2. CREATE SCHEMA prime
+-- 3. CREATE SCHEMA prime
 ------------------------------------------------------------
-USE integration;
-GO
-
 IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = 'prime')
     EXEC('CREATE SCHEMA prime');
 GO
 
 ------------------------------------------------------------
--- 3. TABLES (1:1 with Postgres)
+-- 4. TABLES
 ------------------------------------------------------------
 
 -------------------------
 -- prime.contracts
 -------------------------
+IF OBJECT_ID('prime.contracts', 'U') IS NULL
 CREATE TABLE prime.contracts (
     contract_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     product_code NVARCHAR(MAX) NOT NULL,
@@ -56,10 +54,12 @@ CREATE TABLE prime.contracts (
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
 );
+GO
 
 -------------------------
 -- prime.contract_statuses
 -------------------------
+IF OBJECT_ID('prime.contract_statuses', 'U') IS NULL
 CREATE TABLE prime.contract_statuses (
     status_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     contract_id BIGINT NOT NULL,
@@ -68,13 +68,16 @@ CREATE TABLE prime.contract_statuses (
     CONSTRAINT FK_prime_contract_statuses_contracts
         FOREIGN KEY (contract_id) REFERENCES prime.contracts(contract_id)
 );
+GO
 
-CREATE INDEX idx_contract_statuses_contract_id
-    ON prime.contract_statuses(contract_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_contract_statuses_contract_id' AND object_id = OBJECT_ID('prime.contract_statuses'))
+    CREATE INDEX idx_contract_statuses_contract_id ON prime.contract_statuses(contract_id);
+GO
 
 -------------------------
 -- prime.participants
 -------------------------
+IF OBJECT_ID('prime.participants', 'U') IS NULL
 CREATE TABLE prime.participants (
     participant_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     full_name NVARCHAR(255) NOT NULL,
@@ -82,10 +85,12 @@ CREATE TABLE prime.participants (
     status VARCHAR(50) NOT NULL DEFAULT 'active',
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
 );
+GO
 
 -------------------------
 -- prime.beneficiaries
 -------------------------
+IF OBJECT_ID('prime.beneficiaries', 'U') IS NULL
 CREATE TABLE prime.beneficiaries (
     beneficiary_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     participant_id BIGINT NOT NULL,
@@ -94,13 +99,16 @@ CREATE TABLE prime.beneficiaries (
     CONSTRAINT FK_prime_beneficiaries_participants
         FOREIGN KEY (participant_id) REFERENCES prime.participants(participant_id)
 );
+GO
 
-CREATE INDEX idx_beneficiaries_participant_id
-    ON prime.beneficiaries(participant_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_beneficiaries_participant_id' AND object_id = OBJECT_ID('prime.beneficiaries'))
+    CREATE INDEX idx_beneficiaries_participant_id ON prime.beneficiaries(participant_id);
+GO
 
 -------------------------
 -- prime.accounts
 -------------------------
+IF OBJECT_ID('prime.accounts', 'U') IS NULL
 CREATE TABLE prime.accounts (
     account_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     contract_id BIGINT NOT NULL,
@@ -110,13 +118,16 @@ CREATE TABLE prime.accounts (
     CONSTRAINT FK_prime_accounts_contracts
         FOREIGN KEY (contract_id) REFERENCES prime.contracts(contract_id)
 );
+GO
 
-CREATE INDEX idx_accounts_contract_id
-    ON prime.accounts(contract_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_accounts_contract_id' AND object_id = OBJECT_ID('prime.accounts'))
+    CREATE INDEX idx_accounts_contract_id ON prime.accounts(contract_id);
+GO
 
 -------------------------
 -- prime.account_balances
 -------------------------
+IF OBJECT_ID('prime.account_balances', 'U') IS NULL
 CREATE TABLE prime.account_balances (
     balance_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     account_id BIGINT NOT NULL,
@@ -125,13 +136,16 @@ CREATE TABLE prime.account_balances (
     CONSTRAINT FK_prime_account_balances_accounts
         FOREIGN KEY (account_id) REFERENCES prime.accounts(account_id)
 );
+GO
 
-CREATE INDEX idx_account_balances_account_id
-    ON prime.account_balances(account_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_account_balances_account_id' AND object_id = OBJECT_ID('prime.account_balances'))
+    CREATE INDEX idx_account_balances_account_id ON prime.account_balances(account_id);
+GO
 
 -------------------------
 -- prime.operations
 -------------------------
+IF OBJECT_ID('prime.operations', 'U') IS NULL
 CREATE TABLE prime.operations (
     operation_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     contract_id BIGINT,
@@ -140,13 +154,16 @@ CREATE TABLE prime.operations (
     CONSTRAINT FK_prime_operations_contracts
         FOREIGN KEY (contract_id) REFERENCES prime.contracts(contract_id)
 );
+GO
 
-CREATE INDEX idx_operations_contract_id
-    ON prime.operations(contract_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_operations_contract_id' AND object_id = OBJECT_ID('prime.operations'))
+    CREATE INDEX idx_operations_contract_id ON prime.operations(contract_id);
+GO
 
 -------------------------
 -- prime.operation_items
 -------------------------
+IF OBJECT_ID('prime.operation_items', 'U') IS NULL
 CREATE TABLE prime.operation_items (
     item_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     operation_id BIGINT NOT NULL,
@@ -155,13 +172,16 @@ CREATE TABLE prime.operation_items (
     CONSTRAINT FK_prime_operation_items_operations
         FOREIGN KEY (operation_id) REFERENCES prime.operations(operation_id)
 );
+GO
 
-CREATE INDEX idx_operation_items_operation_id
-    ON prime.operation_items(operation_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_operation_items_operation_id' AND object_id = OBJECT_ID('prime.operation_items'))
+    CREATE INDEX idx_operation_items_operation_id ON prime.operation_items(operation_id);
+GO
 
 -------------------------
 -- prime.payments
 -------------------------
+IF OBJECT_ID('prime.payments', 'U') IS NULL
 CREATE TABLE prime.payments (
     payment_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     external_ref NVARCHAR(255),
@@ -171,13 +191,16 @@ CREATE TABLE prime.payments (
     CONSTRAINT FK_prime_payments_operations
         FOREIGN KEY (operation_id) REFERENCES prime.operations(operation_id)
 );
+GO
 
-CREATE INDEX idx_payments_operation_id
-    ON prime.payments(operation_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_payments_operation_id' AND object_id = OBJECT_ID('prime.payments'))
+    CREATE INDEX idx_payments_operation_id ON prime.payments(operation_id);
+GO
 
 -------------------------
 -- prime.payment_statuses
 -------------------------
+IF OBJECT_ID('prime.payment_statuses', 'U') IS NULL
 CREATE TABLE prime.payment_statuses (
     status_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     payment_id BIGINT NOT NULL,
@@ -186,13 +209,16 @@ CREATE TABLE prime.payment_statuses (
     CONSTRAINT FK_prime_payment_statuses_payments
         FOREIGN KEY (payment_id) REFERENCES prime.payments(payment_id)
 );
+GO
 
-CREATE INDEX idx_payment_statuses_payment_id
-    ON prime.payment_statuses(payment_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_payment_statuses_payment_id' AND object_id = OBJECT_ID('prime.payment_statuses'))
+    CREATE INDEX idx_payment_statuses_payment_id ON prime.payment_statuses(payment_id);
+GO
 
 -------------------------
 -- prime.requests
 -------------------------
+IF OBJECT_ID('prime.requests', 'U') IS NULL
 CREATE TABLE prime.requests (
     request_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     contract_id BIGINT NOT NULL,
@@ -201,13 +227,16 @@ CREATE TABLE prime.requests (
     CONSTRAINT FK_prime_requests_contracts
         FOREIGN KEY (contract_id) REFERENCES prime.contracts(contract_id)
 );
+GO
 
-CREATE INDEX idx_requests_contract_id
-    ON prime.requests(contract_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_requests_contract_id' AND object_id = OBJECT_ID('prime.requests'))
+    CREATE INDEX idx_requests_contract_id ON prime.requests(contract_id);
+GO
 
 -------------------------
 -- prime.request_statuses
 -------------------------
+IF OBJECT_ID('prime.request_statuses', 'U') IS NULL
 CREATE TABLE prime.request_statuses (
     status_id BIGINT IDENTITY(1,1) PRIMARY KEY,
     request_id BIGINT NOT NULL,
@@ -216,23 +245,8 @@ CREATE TABLE prime.request_statuses (
     CONSTRAINT FK_prime_request_statuses_requests
         FOREIGN KEY (request_id) REFERENCES prime.requests(request_id)
 );
+GO
 
-CREATE INDEX idx_request_statuses_request_id
-    ON prime.request_statuses(request_id);
-
-------------------------------------------------------------
--- 4. CDC SYNC TABLE
-------------------------------------------------------------
-CREATE TABLE dbo.cdc_sync (
-    id BIGINT IDENTITY(1,1) PRIMARY KEY,
-    product VARCHAR(20) NOT NULL,
-    entity VARCHAR(100) NOT NULL,
-    entity_key NVARCHAR(500) NOT NULL,
-    operation VARCHAR(10) NOT NULL,
-    processed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
-    kafka_offset BIGINT,
-    kafka_partition INT
-);
-
-CREATE INDEX idx_cdc_sync_product ON dbo.cdc_sync(product);
-CREATE INDEX idx_cdc_sync_entity ON dbo.cdc_sync(entity, entity_key);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_request_statuses_request_id' AND object_id = OBJECT_ID('prime.request_statuses'))
+    CREATE INDEX idx_request_statuses_request_id ON prime.request_statuses(request_id);
+GO

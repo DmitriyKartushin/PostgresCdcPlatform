@@ -1,23 +1,27 @@
-version: '3.8'
-
 services:
   # ============================================
-  # PostgreSQL Databases
+  # PostgreSQL — Prime DB (source for CDC)
   # ============================================
-
   prime-db:
     build:
       context: .
       dockerfile: db/dockerfile.postgres
+    container_name: prime-db
     environment:
       POSTGRES_DB: prime_db
       POSTGRES_HOST_AUTH_METHOD: trust
       POSTGRES_INITDB_ARGS: "--data-checksums"
-    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=5", "-c", "max_wal_senders=5"]
-    container_name: prime-db
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=5
+      - -c
+      - max_wal_senders=5
     volumes:
       - prime-data:/var/lib/postgresql/data
-      - ./db/init/prime:/docker-entrypoint-initdb.d
+      - ./db/init/prime:/docker-entrypoint-initdb.d:ro
     ports:
       - "5433:5432"
     networks:
@@ -26,88 +30,13 @@ services:
       test: ["CMD-SHELL", "pg_isready -U prime_user -d prime_db"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-
- # Zookeeper для Kafka
-  zookeeper:
-    image: confluentinc/cp-zookeeper:8.1.3
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
-    networks:
-      - cdc-network
-
-  # ============================================
-  # Kafka
-  # ============================================
-
-  kafka:
-    image: confluentinc/cp-kafka:8.1.3
-    depends_on:
-      - zookeeper
-    ports:
-      - "9092:9092"
-    environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-    networks:
-      - cdc-network
-    healthcheck:
-      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # ============================================
-  # Kafka Init - Create Topics
-  # ============================================
-
-  kafka-init:
-    image: confluentinc/cp-kafka:8.1.3
-    container_name: kafka-init
-    depends_on:
-      kafka:
-        condition: service_healthy
-    command: >
-      bash -c "
-        echo 'Creating CDC topics...' &&
-        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic prime.cdc --partitions 3 --replication-factor 1 &&
-        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic flex.cdc --partitions 3 --replication-factor 1 &&
-        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic legacy.cdc --partitions 3 --replication-factor 1 &&
-        echo 'Topics created successfully' &&
-        kafka-topics --list --bootstrap-server kafka:9092
-      "
-    networks:
-      - cdc-network
-
-  # ============================================
-  # Kafka UI
-  # ============================================
-
-  kafka-ui:
-    image: provectuslabs/kafka-ui:0.7.3
-    container_name: kafka-ui
-    ports:
-      - "8080:8080"
-    environment:
-      KAFKA_CLUSTERS_0_NAME: local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:9092"
-    depends_on:
-      kafka:
-        condition: service_healthy
-    networks:
-      - cdc-network
+      retries: 10
+      start_period: 10s
     restart: unless-stopped
 
-
-  # # ============================================
-  # # Integration Database (MSSQL)
-  # # ============================================
+  # ============================================
+  # MSSQL — Integration DB (sink for CDC)
+  # ============================================
   integration-db:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: integration-db
@@ -119,20 +48,136 @@ services:
       - "1433:1433"
     volumes:
       - integration-data:/var/opt/mssql
+    networks:
+      - cdc-network
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P IntegrationPass123! -Q \"SELECT 1\" -C"]
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\""]
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 20s
+      start_period: 30s
+    restart: unless-stopped
+
+  # One-shot init: creates 'integration' DB and applies schema/tables.
+  # Idempotent: all SQL statements use IF NOT EXISTS guards.
+  integration-init:
+    build:
+      context: .
+      dockerfile: db/dockerfile.mssql
+    container_name: integration-init
+    depends_on:
+      integration-db:
+        condition: service_healthy
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "IntegrationPass123!"
+    # -b: завершать sqlcmd с ненулевым кодом при SQL-ошибке
+    # set -e: прерывать bash на первой ошибке
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        echo 'Ensuring database exists...'
+        /opt/mssql-tools18/bin/sqlcmd -S integration-db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b \
+          -Q "IF DB_ID('integration') IS NULL CREATE DATABASE integration;"
+        echo 'Applying schema and tables from 01-init.sql...'
+        /opt/mssql-tools18/bin/sqlcmd -S integration-db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b \
+          -d integration -i /scripts/01-init.sql
+        echo 'Init completed successfully'
+    volumes:
+      - ./db/init/integration:/scripts:ro
     networks:
       - cdc-network
+    restart: "no"
 
+  # ============================================
+  # Kafka (KRaft mode — Zookeeper not required, but kept for compatibility)
+  # ============================================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.14
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - cdc-network
+    restart: unless-stopped
+
+  kafka:
+    image: confluentinc/cp-kafka:8.1.3
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: 1
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  # One-shot: creates CDC topics. Idempotent via --if-not-exists.
+  kafka-init:
+    image: confluentinc/cp-kafka:8.1.3
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command:
+      - bash
+      - -ec
+      - |
+        echo 'Creating CDC topics...'
+        for t in prime.cdc flex.cdc legacy.cdc; do
+          kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic "$$t" --partitions 3 --replication-factor 1
+        done
+        echo 'Topics:'
+        kafka-topics --list --bootstrap-server kafka:9092
+    networks:
+      - cdc-network
+    restart: "no"
+
+  # ============================================
+  # Kafka UI
+  # ============================================
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - cdc-network
+    restart: unless-stopped
 
 volumes:
   prime-data:
-  kafka-data:
   integration-data:
+  kafka-data:
 
 networks:
   cdc-network:
