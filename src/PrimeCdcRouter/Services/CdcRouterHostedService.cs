@@ -1,3 +1,5 @@
+using PrimeCdcRouter.WAL;
+
 namespace PrimeCdcRouter;
 
 public class CdcRouterHostedService : BackgroundService

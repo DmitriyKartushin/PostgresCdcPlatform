@@ -29,12 +29,14 @@ try
     var connectionString = yamlRoot["connection_string"]?.ToString() ?? string.Empty;
     var schema = yamlRoot["schema"]?.ToString() ?? "public";
 
-    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(
-        yamlRoot["kafka"].ToString()!);
+    var serializer = new SerializerBuilder()
+        .Build();
+    var kafkaYaml = serializer.Serialize(yamlRoot["kafka"]);
+    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(kafkaYaml);
 
     // Load relations
-    var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(
-        yamlRoot["relations"].ToString()!);
+    var relationsYaml = serializer.Serialize(yamlRoot["relations"]);
+    var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(relationsYaml);
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);

@@ -5,6 +5,8 @@ using Npgsql.Replication.PgOutput.Messages;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
 
+namespace PrimeCdcRouter.WAL;
+
 public sealed class WalReader : IAsyncDisposable
 {
     private readonly string _connectionString;

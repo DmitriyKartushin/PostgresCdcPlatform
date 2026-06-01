@@ -1,6 +1,7 @@
 using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
+using PrimeCdcRouter.WAL;
 
 try
 {
