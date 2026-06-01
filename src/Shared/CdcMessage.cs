@@ -32,6 +32,15 @@ public class CdcMessage
     [JsonPropertyName("after")]
     public Dictionary<string, object?>? After { get; set; }
 
+    /// <summary>
+    /// Типы колонок из PostgreSQL pgoutput (column_name → pg_type_name).
+    /// Заполняется WalReader из RelationMessage.Columns[i].ColumnType.
+    /// Используется KafkaDbSinkRouter для правильного маппинга типов PostgreSQL → MSSQL.
+    /// Поле nullable для обратной совместимости со старыми сообщениями.
+    /// </summary>
+    [JsonPropertyName("column_types")]
+    public Dictionary<string, string>? ColumnTypes { get; set; }
+
     [JsonPropertyName("ts_ms")]
     public long TsMs { get; set; }
 }

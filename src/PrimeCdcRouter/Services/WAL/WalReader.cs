@@ -2,7 +2,6 @@ using Shared;
 using Npgsql.Replication;
 using Npgsql.Replication.PgOutput;
 using Npgsql.Replication.PgOutput.Messages;
-using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
 
@@ -89,7 +88,7 @@ public sealed class WalReader : IAsyncDisposable
         if (mapping == null)
             return;
 
-        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
+        var (after, columnTypes) = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
         var cdc = new CdcMessage
         {
@@ -99,6 +98,7 @@ public sealed class WalReader : IAsyncDisposable
             Key = ExtractKey(mapping, after),
             Before = null,
             After = after,
+            ColumnTypes = columnTypes,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -117,7 +117,7 @@ public sealed class WalReader : IAsyncDisposable
         if (mapping == null)
             return;
 
-        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
+        var (after, columnTypes) = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
         var cdc = new CdcMessage
         {
@@ -127,6 +127,7 @@ public sealed class WalReader : IAsyncDisposable
             Key = ExtractKey(mapping, after),
             Before = null,
             After = after,
+            ColumnTypes = columnTypes,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -175,13 +176,37 @@ public sealed class WalReader : IAsyncDisposable
     // -------------------------
     // Helpers
     // -------------------------
-    private static async Task<Dictionary<string, object?>> ExtractRowAsync(
+    /// <summary>
+    /// Маппинг OID типов PostgreSQL в человекочитаемые имена.
+    /// Используется для передачи типов колонок в CdcMessage.ColumnTypes.
+    /// </summary>
+    private static readonly Dictionary<uint, string> PgTypeNames = new()
+    {
+        { 16, "boolean" },
+        { 17, "bytea" },
+        { 20, "bigint" },
+        { 21, "smallint" },
+        { 23, "integer" },
+        { 25, "text" },
+        { 700, "real" },
+        { 701, "double precision" },
+        { 1043, "character varying" },
+        { 1082, "date" },
+        { 1114, "timestamp without time zone" },
+        { 1184, "timestamp with time zone" },
+        { 1700, "numeric" },
+        { 3802, "jsonb" },
+        { 114, "json" },
+    };
+
+    private static async Task<(Dictionary<string, object?> Data, Dictionary<string, string> ColumnTypes)> ExtractRowAsync(
         RelationMessage rel,
         ReplicationTuple tuple,
         CancellationToken ct,
         List<string> excludeColumns)
     {
         var dict = new Dictionary<string, object?>();
+        var columnTypes = new Dictionary<string, string>();
         var index = 0;
 
         await foreach (var value in tuple.WithCancellation(ct))
@@ -198,10 +223,18 @@ public sealed class WalReader : IAsyncDisposable
             // ВАЖНО: value.Get<string?>() возвращает ValueTask<string?>, который нужно await'ить
             // Без await ValueTask сериализуется как объект с свойствами IsCanceled, IsCompleted и т.д.
             dict[col.ColumnName] = await value.Get<string?>();
+            
+            // Сохраняем тип колонки из pgoutput RelationMessage
+            // DataTypeId — OID типа PostgreSQL, маппим в человекочитаемое имя
+            var typeName = PgTypeNames.TryGetValue(col.DataTypeId, out var name)
+                ? name
+                : $"unknown-oid-{col.DataTypeId}";
+            columnTypes[col.ColumnName] = typeName;
+            
             index++;
         }
 
-        return dict;
+        return (dict, columnTypes);
     }
 
     private static Dictionary<string, object?> ExtractKey(

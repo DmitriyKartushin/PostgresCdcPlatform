@@ -1,7 +1,5 @@
 using KafkaDbSinkRouter.Repositories;
-using Serilog;
 using Shared;
-using ILogger = Serilog.ILogger;
 
 namespace KafkaDbSinkRouter.Writers;
 
@@ -60,7 +58,7 @@ public class IntegrationWriter
         var data = message.After ?? message.Before;
         if (data == null || data.Count == 0) return;
 
-        await _repository.InsertAsync(message.Product, message.Entity, data, message.Key, ct);
+        await _repository.InsertAsync(message.Product, message.Entity, data, message.Key, message.ColumnTypes, ct);
     }
 
     private async Task UpdateAsync(CdcMessage message, CancellationToken ct)
@@ -68,7 +66,7 @@ public class IntegrationWriter
         var data = message.After ?? message.Before;
         if (data == null || data.Count == 0) return;
 
-        await _repository.UpdateAsync(message.Product, message.Entity, data, message.Key, ct);
+        await _repository.UpdateAsync(message.Product, message.Entity, data, message.Key, message.ColumnTypes, ct);
     }
 
     private async Task DeleteAsync(CdcMessage message, CancellationToken ct)

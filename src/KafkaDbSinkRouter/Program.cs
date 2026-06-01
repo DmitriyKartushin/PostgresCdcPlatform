@@ -3,8 +3,6 @@ using KafkaDbSinkRouter.Config;
 using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Serilog;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -25,6 +23,7 @@ try
     
     // Register services
     builder.Services.AddSingleton(appSettings.Kafka);
+    
     builder.Services.AddSingleton<IIntegrationRepository, IntegrationRepository>(sp =>
     {
         var logger = sp.GetRequiredService<ILogger<IntegrationRepository>>();
@@ -54,6 +53,7 @@ try
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());
 
     var host = builder.Build();
+
     await host.RunAsync();
 }
 catch (Exception ex)

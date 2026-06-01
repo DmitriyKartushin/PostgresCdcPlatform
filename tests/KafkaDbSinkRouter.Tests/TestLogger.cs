@@ -1,14 +1,13 @@
-using Serilog;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace KafkaDbSinkRouter.Tests;
 
 /// <summary>
-/// Тестовый логгер на основе Serilog с отключенным выводом.
+/// Тестовый логгер на основе NullLogger.
 /// </summary>
 public static class TestLogger
 {
-    public static readonly Serilog.ILogger Instance = new LoggerConfiguration()
-        .MinimumLevel.Verbose()
-        .WriteTo.Console()
-        .CreateLogger();
+    public static ILogger<T> Create<T>() where T : class
+        => NullLogger<T>.Instance;
 }
