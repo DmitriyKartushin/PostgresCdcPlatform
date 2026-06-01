@@ -90,6 +90,8 @@ public class CdcConsumerService : BackgroundService
     {
         try
         {
+            _logger.LogDebug("Raw Kafka message value: {Value}", message.Value);
+            
             var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
             if (cdcMessage == null)
             {
@@ -100,6 +102,15 @@ public class CdcConsumerService : BackgroundService
             _logger.LogDebug("Deserialized CDC message: product={Product} table={Table} op={Op} afterCount={AfterCount}",
                 cdcMessage.Product, cdcMessage.Table, cdcMessage.Op,
                 cdcMessage.After?.Count ?? 0);
+
+            if (cdcMessage.After != null)
+            {
+                foreach (var kvp in cdcMessage.After)
+                {
+                    _logger.LogDebug("After field: {Key} = {Value} (type={Type})",
+                        kvp.Key, kvp.Value, kvp.Value?.GetType().Name ?? "null");
+                }
+            }
 
             await _integrationWriter.WriteAsync(cdcMessage, cancellationToken);
         }
