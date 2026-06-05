@@ -13,7 +13,7 @@ public class CdcConsumerService : BackgroundService
     private readonly IConsumer<string, string> _consumer;
     private readonly RelationsLookup _relationsLookup;
     private readonly EventPublisher _eventPublisher;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<CdcConsumerService> _logger;
     private readonly List<string> _topics;
 
     public CdcConsumerService(
@@ -22,7 +22,7 @@ public class CdcConsumerService : BackgroundService
         List<string> topics,
         RelationsLookup relationsLookup,
         EventPublisher eventPublisher,
-        Serilog.ILogger logger)
+        ILogger<CdcConsumerService> logger)
     {
         _relationsLookup = relationsLookup;
         _eventPublisher = eventPublisher;
@@ -38,19 +38,19 @@ public class CdcConsumerService : BackgroundService
         };
 
         _consumer = new ConsumerBuilder<string, string>(config)
-            .SetErrorHandler((_, e) => _logger.Error("Kafka consumer error: {Reason}", e.Reason))
+            .SetErrorHandler((_, e) => _logger.LogError("Kafka consumer error: {Reason}", e.Reason))
             .SetPartitionsAssignedHandler((_, partitions) =>
             {
-                _logger.Information("Partitions assigned: {Partitions}", string.Join(", ", partitions));
+                _logger.LogInformation("Partitions assigned: {Partitions}", string.Join(", ", partitions));
             })
             .Build();
 
-        _logger.Information("CdcConsumerService initialized. Topics: {Topics}", string.Join(", ", topics));
+        _logger.LogInformation("CdcConsumerService initialized. Topics: {Topics}", string.Join(", ", topics));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.Information("CdcConsumerService starting...");
+        _logger.LogInformation("CdcConsumerService starting...");
 
         _consumer.Subscribe(_topics);
 
@@ -67,13 +67,13 @@ public class CdcConsumerService : BackgroundService
                 }
                 catch (ConsumeException ex)
                 {
-                    _logger.Error(ex, "Consume error occurred");
+                    _logger.LogError(ex, "Consume error occurred");
                 }
             }
         }
         catch (OperationCanceledException)
         {
-            _logger.Information("CdcConsumerService cancelled");
+            _logger.LogInformation("CdcConsumerService cancelled");
         }
         finally
         {
@@ -88,7 +88,7 @@ public class CdcConsumerService : BackgroundService
             var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value);
             if (cdcMessage == null)
             {
-                _logger.Warning("Failed to deserialize CDC message: {Value}", message.Value);
+                _logger.LogWarning("Failed to deserialize CDC message: {Value}", message.Value);
                 return;
             }
 
@@ -96,7 +96,7 @@ public class CdcConsumerService : BackgroundService
             var currentRow = cdcMessage.After ?? cdcMessage.Before;
             if (currentRow == null)
             {
-                _logger.Debug("No row data in CDC message for entity={Entity}, op={Op}", cdcMessage.Entity, cdcMessage.Op);
+                _logger.LogDebug("No row data in CDC message for entity={Entity}, op={Op}", cdcMessage.Entity, cdcMessage.Op);
                 return;
             }
 
@@ -106,7 +106,7 @@ public class CdcConsumerService : BackgroundService
                 cancellationToken);
             if (contractId == null)
             {
-                _logger.Debug("No contract_id found for entity={Entity}, skipping", cdcMessage.Entity);
+                _logger.LogDebug("No contract_id found for entity={Entity}, skipping", cdcMessage.Entity);
                 return;
             }
 
@@ -126,7 +126,7 @@ public class CdcConsumerService : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.Error(ex, "Failed to process message: {Key}", message.Key);
+            _logger.LogError(ex, "Failed to process message: {Key}", message.Key);
         }
     }
 }

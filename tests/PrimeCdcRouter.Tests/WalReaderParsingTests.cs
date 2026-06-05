@@ -1,8 +1,8 @@
 using PrimeCdcRouter.WAL;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
-using Moq;
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging;
 
 namespace PrimeCdcRouter.Tests;
 
@@ -57,8 +57,8 @@ public class WalReaderParsingTests
             "host=localhost dbname=prime",
             replicationSettings,
             mappings ?? CreateDefaultMappings(),
-            new KafkaPublisher("localhost:9092", "prime.cdc", TestLogger.Instance),
-            TestLogger.Instance);
+            new KafkaPublisher("localhost:9092", "prime.cdc", TestLogger.Create<KafkaPublisher>()),
+            TestLogger.Create<WalReader>());
     }
 
     [Fact]

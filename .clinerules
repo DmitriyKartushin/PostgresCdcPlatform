@@ -1,0 +1,221 @@
+# =============================================================================
+# .NET + Kafka + SOLID Best Practices для PostgresCdcPlatform
+# =============================================================================
+# Этот файл загружается автоматически при каждом запросе к Roo Code.
+# Все правила ниже обязательны к исполнению агентом.
+
+# =============================================================================
+# 1. .NET / C# Code Style
+# =============================================================================
+
+## 1.1 Языковые конструкции
+- Используй **file-scoped namespaces**: `namespace X.Y;` (не блок)
+- Используй **primary constructors** где возможно (.NET 10+)
+- Используй `var` только когда тип очевиден справа от присваивания
+- Для DTO/моделей предпочитай `record` (immutable)
+- Для конфигурационных моделей используй `class` с `{ get; set; }`
+- Все `async` методы должны иметь суффикс `Async`
+- `CancellationToken` должен быть последним параметром метода
+- Не используй `throw new Exception()` — используй конкретные исключения
+
+## 1.2 Naming conventions
+| Элемент | Стиль | Пример |
+|---------|-------|--------|
+| Public methods/properties | PascalCase | `FindContractIdAsync` |
+| Private fields | `_camelCase` | `_connectionString` |
+| Private methods | PascalCase | `BuildSql` |
+| Local variables | camelCase | `currentRow` |
+| Parameters | camelCase | `entity` |
+| Interfaces | `I` prefix | `IIntegrationRepository` |
+| Type parameters | `T` prefix | `TEntity` |
+| Constants | PascalCase | `DefaultBatchSize` |
+| Static readonly | PascalCase | `EmptyResult` |
+
+## 1.3 XML-doc комментарии
+- Все `public` методы и классы должны иметь XML-doc
+- Для `private` методов XML-doc опционален (если логика неочевидна)
+- Формат: `<summary>`, `<param>`, `<returns>`, `<exception>`
+- Пиши комментарии на русском (как в проекте)
+
+## 1.4 Обработка ошибок
+- Не глотай исключения в `catch` без логирования
+- Всегда логируй исключение: `_logger.Error(ex, "Message")`
+- В BackgroundService используй `try/catch` внутри `while` loop
+- Для Kafka consumer: обрабатывай `ConsumeException` отдельно
+- Не используй `Exception` в сигнатурах методов — используй конкретные типы
+
+# =============================================================================
+# 2. SOLID Principles
+# =============================================================================
+
+## 2.1 Single Responsibility
+- Один класс — одна причина для изменения
+- `CdcConsumerService` отвечает только за consumption + координацию
+- `RelationsLookup` отвечает только за SQL-запросы
+- `EventPublisher` отвечает только за публикацию в Kafka
+- Не смешивай бизнес-логику с инфраструктурной
+
+## 2.2 Open/Closed
+- Классы открыты для расширения (наследование), закрыты для модификации
+- Для тестирования делай ключевые методы `virtual`
+- Используй DI для внедрения зависимостей, не new()
+
+## 2.3 Liskov Substitution
+- Наследники не должны нарушать контракт базового класса
+- Не выбрасывай новые исключения в переопределённых методах
+- Не сужай возвращаемый тип в наследниках
+
+## 2.4 Interface Segregation
+- Маленькие специализированные интерфейсы
+- `IIntegrationRepository` — только CRUD для integration
+- Не создавай God-интерфейсы на всё приложение
+
+## 2.5 Dependency Inversion
+- Зависи от абстракций, не от конкреций
+- Внедряй `ILogger<T>` через DI, не создавай логгеры вручную
+- Внедряй `RelationsLookup` через конструктор, не создавай внутри
+
+# =============================================================================
+# 3. Dependency Injection
+# =============================================================================
+
+- Регистрируй сервисы через DI-контейнер в `Program.cs`
+- `BackgroundService` → `AddHostedService`
+- `RelationsLookup` → `AddSingleton` (stateless, thread-safe)
+- `EventPublisher` → `AddSingleton` (один продюсер на весь lifecycle)
+- `CdcConsumerService` → `AddSingleton` + `AddHostedService`
+- Не используй Service Locator (`sp.GetService<>()` внутри классов)
+- Не используй `new` для сервисов с зависимостями — используй DI
+
+# =============================================================================
+# 4. Kafka (Confluent.Kafka)
+# =============================================================================
+
+## 4.1 Producer (EventPublisher)
+- `EnableIdempotence = true` — идемпотентная отправка
+- `Acks = All` — подтверждение от всех реплик
+- `MessageTimeoutMs = 5000` — таймаут отправки
+- Всегда вызывай `Dispose()` или `Flush()` перед shutdown
+- Ключ сообщения должен быть значимым (aggregateId), не null
+
+## 4.2 Consumer (CdcConsumerService)
+- `AutoOffsetReset = Earliest` — читать с начала при новой группе
+- `EnableAutoCommit = true` — авто-коммит смещений
+- `ErrorHandler` — логирование ошибок Kafka
+- `PartitionsAssignedHandler` — логирование назначенных партиций
+- Всегда вызывай `Close()` в `finally` блоке
+- Consume loop должен быть устойчивым к исключениям
+
+## 4.3 Сериализация
+- Используй `System.Text.Json` для сериализации/десериализации
+- `JsonSerializerOptions` с `PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower`
+- Не используй `Newtonsoft.Json` в новых проектах
+
+# =============================================================================
+# 5. Logging (Microsoft.Extensions.Logging.ILogger<T>)
+# =============================================================================
+
+- Используй `Microsoft.Extensions.Logging.ILogger<T>`, не `Serilog.ILogger`
+- Serilog **запрещён** — весь проект использует встроенный `ILogger<T>` из `Microsoft.Extensions.Logging`
+- Структурированное логирование: `_logger.LogInformation("Found contract_id={ContractId}", contractId)` — не строковая интерполяция
+- Логируй ошибки с исключением: `_logger.LogError(ex, "Failed to process: {Key}", key)`
+- Уровни: `LogTrace` → `LogDebug` → `LogInformation` → `LogWarning` → `LogError` → `LogCritical`
+- `LogDebug` — для деталей выполнения (contract_id найден, сообщение пропущено)
+- `LogInformation` — для жизненного цикла (сервис запущен, остановлен)
+- `LogWarning` — для ожидаемых проблем (нет конфигурации для entity)
+- `LogError` — для исключений (ошибка SQL, Kafka)
+- `LogCritical` — для критических ошибок при старте (нет конфигурации)
+- Для фатальных ошибок при старте используй `Console.Error.WriteLine()`, не `Log.Fatal`
+- Не логируй чувствительные данные (пароли, PII, строки подключения)
+- В unit-тестах используй `NullLoggerFactory.Instance.CreateLogger<T>()` или `TestLogger.Create<T>()`
+
+# =============================================================================
+# 6. SQL & PostgreSQL (Npgsql)
+# =============================================================================
+
+- Всегда используй **параметризованные запросы** (`NpgsqlParameter`)
+- Никогда не конкатенируй строки для значений в SQL
+- Используй `AddWithValue("@name", value)` для параметров
+- Всегда используй `await using` для `NpgsqlConnection` и `NpgsqlCommand`
+- Используй `OpenAsync` / `ExecuteScalarAsync` / `ExecuteNonQueryAsync`
+- Оборачивай SQL-операции в `try/catch` с логированием SQL при ошибке
+- Schema указывай явно: `prime.payments`, не просто `payments`
+- Для JOIN'ов используй алиасы таблиц
+
+# =============================================================================
+# 7. YAML Configuration
+# =============================================================================
+
+- Всегда проверяй наличие ключа через `TryGetValue` перед доступом
+- При отсутствии обязательного ключа — `Console.Error.WriteLine` + `return`
+- Используй `UnderscoredNamingConvention` для десериализации
+- Валидируй конфигурацию при старте, не в рантайме
+- Для вложенных секций используй десериализацию через `Serialize` → `Deserialize<T>`
+
+# =============================================================================
+# 8. Unit Testing (xUnit + Moq)
+# =============================================================================
+
+## 8.1 Структура тестов
+- Один тестовый класс на один тестируемый класс
+- Именование: `{ClassName}Tests`
+- Методы: `{MethodName}_{Scenario}_{ExpectedBehavior}`
+- Используй `[Fact]` для обычных тестов
+- Используй `[Theory]` + `[InlineData]` для parameterized тестов
+
+## 8.2 Moq
+- Мокай интерфейсы (`Mock<IService>`)
+- Для конкретных классов — только `virtual` методы
+- Используй `mock.Setup(x => x.Method(...)).ReturnsAsync(value)`
+- Проверяй вызовы: `mock.Verify(x => x.Method(...), Times.Once)`
+- Не мокай статические методы
+
+## 8.3 Утверждения
+- Один тест — одно логическое утверждение
+- Используй `Assert.Equal`, `Assert.NotNull`, `Assert.Contains`
+- Для коллекций: `Assert.Single`, `Assert.Collection`
+- Для исключений: `await Assert.ThrowsAsync<Exception>(() => ...)`
+
+## 8.4 Тестовые данные
+- Выноси создание тестовых данных в private методы
+- Используй meaningful значения (не "test1", "test2")
+- Для CDC-сообщений используй реальные структуры данных
+
+# =============================================================================
+# 9. Архитектура PostgresCdcPlatform
+# =============================================================================
+
+## 9.1 Поток данных
+```
+PostgreSQL WAL → PrimeCdcRouter → Kafka (prime.cdc) → AggregateEventPublisher → Kafka (contract.events) → KafkaDbSinkRouter → MSSQL
+```
+
+## 9.2 Компоненты
+- `PrimeCdcRouter` — захват изменений из WAL PostgreSQL, публикация в Kafka
+- `AggregateEventPublisher` — агрегация строчных CDC-событий в доменные события
+- `KafkaDbSinkRouter` — запись доменных событий из Kafka в MSSQL
+- `Shared` — общие модели (CdcMessage)
+
+## 9.3 Ключевые решения
+- Каждый домен (prime, flex, legacy) — отдельный экземпляр сервиса
+- Конфигурация через YAML (appsettings.yaml)
+- SQL JOIN'ы для поиска contract_id (не несколько запросов)
+- Параметризованные запросы для предотвращения SQL-инъекций
+- Идемпотентный Kafka producer для гарантии доставки
+
+# =============================================================================
+# 10. Запрещённые паттерны
+# =============================================================================
+
+- ❌ `Thread.Sleep()` — используй `Task.Delay()` с CancellationToken
+- ❌ `.Result` или `.Wait()` на Task — используй `await`
+- ❌ `throw new Exception()` — используй конкретные исключения
+- ❌ Конкатенация строк для SQL — используй параметры
+- ❌ `Service Locator` — используй DI
+- ❌ God classes — разделяй на маленькие классы
+- ❌ Magic strings/numbers — используй константы или enum
+- ❌ `#region` — разбивай на отдельные файлы/классы
+- ❌ `new Random()` в цикле — используй один статический экземпляр
+- ❌ Глобальные статические состояния — используй DI singleton
+- ❌ `Serilog.ILogger` — используй `Microsoft.Extensions.Logging.ILogger<T>`
+- ❌ `Log.Logger`, `Log.Fatal`, `Log.CloseAndFlushAsync` — Serilog статический API запрещён

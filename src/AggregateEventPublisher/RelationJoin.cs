@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace AggregateEventPublisher;
@@ -45,13 +46,13 @@ public class RelationsLookup
     private readonly Dictionary<string, RelationEntry> _relations;
     private readonly string _connectionString;
     private readonly string _schema;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<RelationsLookup> _logger;
 
     public RelationsLookup(
         Dictionary<string, RelationEntry> relations,
         string connectionString,
         string schema,
-        Serilog.ILogger logger)
+        ILogger<RelationsLookup> logger)
     {
         _relations = relations;
         _connectionString = connectionString;
@@ -73,7 +74,7 @@ public class RelationsLookup
     {
         if (!_relations.TryGetValue(entity, out var relationConfig))
         {
-            _logger.Warning("No relations configured for entity: {Entity}", entity);
+            _logger.LogWarning("No relations configured for entity: {Entity}", entity);
             return null;
         }
 
@@ -81,7 +82,7 @@ public class RelationsLookup
         var pkValue = currentRow.GetValueOrDefault(relationConfig.PkColumn);
         if (pkValue == null)
         {
-            _logger.Warning("PK column {PkColumn} not found in entity {Entity}", relationConfig.PkColumn, entity);
+            _logger.LogWarning("PK column {PkColumn} not found in entity {Entity}", relationConfig.PkColumn, entity);
             return null;
         }
 
@@ -98,14 +99,14 @@ public class RelationsLookup
             var result = await cmd.ExecuteScalarAsync(cancellationToken);
 
             if (result != null)
-                _logger.Debug("Found contract_id={ContractId} for entity={Entity}, pk={PkValue}",
+                _logger.LogDebug("Found contract_id={ContractId} for entity={Entity}, pk={PkValue}",
                     result, entity, pkValue);
 
             return result;
         }
         catch (Exception ex)
         {
-            _logger.Error(ex, "Failed to lookup contract_id: {SQL}", sql);
+            _logger.LogError(ex, "Failed to lookup contract_id: {SQL}", sql);
             return null;
         }
     }

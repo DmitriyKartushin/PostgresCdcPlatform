@@ -1,9 +1,7 @@
 using System.Text.Json;
 using Confluent.Kafka;
 using KafkaDbSinkRouter.Writers;
-using Serilog;
 using Shared;
-using ILogger = Serilog.ILogger;
 
 namespace KafkaDbSinkRouter;
 

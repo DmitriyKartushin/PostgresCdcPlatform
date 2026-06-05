@@ -1,4 +1,3 @@
-
 namespace AggregateEventPublisher.Tests;
 
 public class RelationsLookupTests
@@ -9,7 +8,7 @@ public class RelationsLookupTests
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var currentRow = new Dictionary<string, object?> { { "payment_id", 123 } };
@@ -38,7 +37,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var currentRow = new Dictionary<string, object?> { { "other_column", 123 } }; // payment_id отсутствует
@@ -67,7 +66,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -107,7 +106,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -151,7 +150,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -195,7 +194,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -241,7 +240,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -280,7 +279,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -300,7 +299,7 @@ public class RelationsLookupTests
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -321,7 +320,7 @@ public class RelationsLookupTests
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -365,7 +364,7 @@ public class RelationsLookupTests
             }
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Instance;
+        var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);

@@ -1,4 +1,4 @@
-using AggregateEventPublisher;
+using Microsoft.Extensions.Logging;
 
 namespace AggregateEventPublisher.Tests;
 
@@ -8,7 +8,8 @@ public class EventPublisherTests
     public void Dispose_ShouldNotThrow()
     {
         // Arrange
-        var publisher = new EventPublisher("localhost:9092", "contract.events", TestLogger.Instance);
+        var publisher = new EventPublisher("localhost:9092", "contract.events",
+            TestLogger.Create<EventPublisher>());
 
         // Act & Assert
         var exception = Record.Exception(() => publisher.Dispose());

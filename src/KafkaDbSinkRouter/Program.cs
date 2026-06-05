@@ -2,17 +2,9 @@ using KafkaDbSinkRouter;
 using KafkaDbSinkRouter.Config;
 using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
-using Serilog;
-
-Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console()
-    .MinimumLevel.Information()
-    .CreateLogger();
 
 try
 {
-    Log.Information("Starting KafkaDbSinkRouter...");
-
     var builder = Host.CreateApplicationBuilder(args);
 
     var appSettings = new AppSettings();
@@ -58,9 +50,5 @@ try
 }
 catch (Exception ex)
 {
-    Log.Fatal(ex, "KafkaDbSinkRouter terminated unexpectedly");
-}
-finally
-{
-    await Log.CloseAndFlushAsync();
+    Console.Error.WriteLine("KafkaDbSinkRouter terminated unexpectedly: {0}", ex.Message);
 }

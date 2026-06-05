@@ -10,9 +10,9 @@ public class EventPublisher : IDisposable
 {
     private readonly IProducer<string, string> _producer;
     private readonly string _topic;
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<EventPublisher> _logger;
 
-    public EventPublisher(string bootstrapServers, string topic, Serilog.ILogger logger)
+    public EventPublisher(string bootstrapServers, string topic, ILogger<EventPublisher> logger)
     {
         _topic = topic;
         _logger = logger;
@@ -27,10 +27,10 @@ public class EventPublisher : IDisposable
         };
 
         _producer = new ProducerBuilder<string, string>(config)
-            .SetErrorHandler((_, e) => _logger.Error("Kafka producer error: {Reason}", e.Reason))
+            .SetErrorHandler((_, e) => _logger.LogError("Kafka producer error: {Reason}", e.Reason))
             .Build();
 
-        _logger.Information("EventPublisher initialized. Topic: {Topic}", _topic);
+        _logger.LogInformation("EventPublisher initialized. Topic: {Topic}", _topic);
     }
 
     public async Task PublishAsync(AggregateEvent aggregateEvent, CancellationToken cancellationToken = default)
@@ -47,13 +47,13 @@ public class EventPublisher : IDisposable
         try
         {
             var result = await _producer.ProduceAsync(_topic, message, cancellationToken);
-            _logger.Information(
+            _logger.LogInformation(
                 "Published aggregate event: aggregateType={Type}, aggregateId={Id}, eventType={EventType}, partition={Partition}, offset={Offset}",
                 aggregateEvent.AggregateType, aggregateEvent.AggregateId, aggregateEvent.EventType, result.Partition, result.Offset);
         }
         catch (ProduceException<string, string> ex)
         {
-            _logger.Error(ex, "Failed to publish aggregate event: {EventType}", aggregateEvent.EventType);
+            _logger.LogError(ex, "Failed to publish aggregate event: {EventType}", aggregateEvent.EventType);
             throw;
         }
     }

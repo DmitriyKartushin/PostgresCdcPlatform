@@ -1,21 +1,24 @@
 using System.Text.Json;
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging;
 using Shared;
 
 namespace AggregateEventPublisher.Tests;
 
 public class CdcConsumerServiceTests
 {
-    private readonly Serilog.ILogger _logger;
+    private readonly ILogger<CdcConsumerService> _logger;
     private readonly RelationsLookup _relationsLookup;
     private readonly EventPublisher _eventPublisher;
 
     public CdcConsumerServiceTests()
     {
-        _logger = TestLogger.Instance;
+        _logger = TestLogger.Create<CdcConsumerService>();
         var relations = new Dictionary<string, RelationEntry>();
-        _relationsLookup = new RelationsLookup(relations, "Host=localhost;Database=test;Username=postgres;Password=test", "prime", _logger);
-        _eventPublisher = new EventPublisher("localhost:9092", "contract.events", _logger);
+        _relationsLookup = new RelationsLookup(relations, "Host=localhost;Database=test;Username=postgres;Password=test", "prime",
+            TestLogger.Create<RelationsLookup>());
+        _eventPublisher = new EventPublisher("localhost:9092", "contract.events",
+            TestLogger.Create<EventPublisher>());
     }
 
     [Fact]
@@ -136,7 +139,8 @@ public class CdcConsumerServiceTests
                 }
             }
         };
-        var lookup = new RelationsLookup(relations, "Host=localhost;Database=test;Username=postgres;Password=test", "prime", _logger);
+        var lookup = new RelationsLookup(relations, "Host=localhost;Database=test;Username=postgres;Password=test", "prime",
+            TestLogger.Create<RelationsLookup>());
 
         var service = new CdcConsumerService(
             "localhost:9092", "test-group", new List<string> { "prime.cdc" },

@@ -1,25 +1,17 @@
 using AggregateEventPublisher;
 using AggregateEventPublisher.Config;
-using Serilog;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
-Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console()
-    .MinimumLevel.Information()
-    .CreateLogger();
-
 try
 {
-    Log.Information("Starting AggregateEventPublisher...");
-
     var builder = Host.CreateApplicationBuilder(args);
 
     // Load YAML settings
     var yamlPath = Path.Combine(AppContext.BaseDirectory, "appsettings.yaml");
     if (!File.Exists(yamlPath))
     {
-        Log.Fatal("Configuration file not found: {Path}", yamlPath);
+        Console.Error.WriteLine("Configuration file not found: {0}", yamlPath);
         return;
     }
 
@@ -34,7 +26,7 @@ try
     // Extract settings
     if (!yamlRoot.TryGetValue("connection_string", out var connStrObj) || connStrObj == null)
     {
-        Log.Fatal("connection_string is missing in appsettings.yaml");
+        Console.Error.WriteLine("connection_string is missing in appsettings.yaml");
         return;
     }
     var connectionString = connStrObj.ToString()!;
@@ -47,7 +39,7 @@ try
     // Load Kafka settings
     if (!yamlRoot.TryGetValue("kafka", out var kafkaObj) || kafkaObj == null)
     {
-        Log.Fatal("kafka section is missing in appsettings.yaml");
+        Console.Error.WriteLine("kafka section is missing in appsettings.yaml");
         return;
     }
     var kafkaYaml = serializer.Serialize(kafkaObj);
@@ -57,7 +49,7 @@ try
     // Load relations
     if (!yamlRoot.TryGetValue("relations", out var relationsObj) || relationsObj == null)
     {
-        Log.Fatal("relations section is missing in appsettings.yaml");
+        Console.Error.WriteLine("relations section is missing in appsettings.yaml");
         return;
     }
     var relationsYaml = serializer.Serialize(relationsObj);
@@ -66,15 +58,21 @@ try
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);
-    builder.Services.AddSingleton(new RelationsLookup(relationsDict, connectionString, schema, Log.Logger));
+
+    builder.Services.AddSingleton<RelationsLookup>(sp =>
+    {
+        var logger = sp.GetRequiredService<ILogger<RelationsLookup>>();
+        return new RelationsLookup(relationsDict, connectionString, schema, logger);
+    });
 
     builder.Services.AddSingleton<EventPublisher>(sp =>
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
+        var logger = sp.GetRequiredService<ILogger<EventPublisher>>();
         return new EventPublisher(
             settings.BootstrapServers,
             settings.OutputTopic,
-            Log.Logger);
+            logger);
     });
 
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
@@ -82,13 +80,14 @@ try
         var settings = sp.GetRequiredService<KafkaSettings>();
         var relationsLookup = sp.GetRequiredService<RelationsLookup>();
         var eventPublisher = sp.GetRequiredService<EventPublisher>();
+        var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
         return new CdcConsumerService(
             settings.BootstrapServers,
             settings.GroupId,
             settings.Topics,
             relationsLookup,
             eventPublisher,
-            Log.Logger);
+            logger);
     });
 
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());
@@ -98,9 +97,5 @@ try
 }
 catch (Exception ex)
 {
-    Log.Fatal(ex, "AggregateEventPublisher terminated unexpectedly");
-}
-finally
-{
-    await Log.CloseAndFlushAsync();
+    Console.Error.WriteLine("AggregateEventPublisher terminated unexpectedly: {0}", ex.Message);
 }
