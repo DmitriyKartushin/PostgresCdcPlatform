@@ -1,310 +1,367 @@
-using PrimeCdcRouter.WAL;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
-using Confluent.Kafka;
-using Microsoft.Extensions.Logging;
+using PrimeCdcRouter.Serialization;
+using Shared;
 
 namespace PrimeCdcRouter.Tests;
 
 /// <summary>
-/// Тесты для парсинга данных из test_decoding формата.
-/// Использует reflection для тестирования приватного метода ParseTestDecodingData.
+/// Тесты для парсинга CDC-данных и разрешения маппингов.
 /// </summary>
 public class WalReaderParsingTests
 {
-    private List<TableMapping> CreateDefaultMappings()
+    private Dictionary<string, SchemaMapping> CreateDefaultSchemaMappings()
     {
-        return new List<TableMapping>
+        return new Dictionary<string, SchemaMapping>
         {
-            new TableMapping 
-            { 
-                TableName = "contracts", 
-                Entity = "contracts", 
-                Key = new List<string> { "contract_id" },
-                AggregateType = "contract",
-                AggregateIdColumn = "contract_id"
-            },
-            new TableMapping 
-            { 
-                TableName = "payments", 
-                Entity = "payments", 
-                Key = new List<string> { "payment_id" },
-                AggregateType = "contract",
-                AggregateIdColumn = "contract_id"
-            },
-            new TableMapping 
-            { 
-                TableName = "accounts", 
-                Entity = "accounts", 
-                Key = new List<string> { "account_id" },
-                AggregateType = "contract",
-                AggregateIdColumn = "contract_id"
-            },
-            new TableMapping 
-            { 
-                TableName = "participants", 
-                Entity = "participants", 
-                Key = new List<string> { "participant_id" }
+            {
+                "prime",
+                new SchemaMapping
+                {
+                    DefaultTopic = new List<string> { "prime.cdc" },
+                    Tables = new Dictionary<string, TableMapping>
+                    {
+                        {
+                            "contracts",
+                            new TableMapping
+                            {
+                                Key = new List<string> { "contract_id" }
+                            }
+                        },
+                        {
+                            "payments",
+                            new TableMapping
+                            {
+                                Key = new List<string> { "payment_id" }
+                            }
+                        },
+                        {
+                            "accounts",
+                            new TableMapping
+                            {
+                                Key = new List<string> { "account_id" }
+                            }
+                        },
+                        {
+                            "participants",
+                            new TableMapping
+                            {
+                                Key = new List<string> { "participant_id" }
+                            }
+                        }
+                    }
+                }
             }
         };
     }
 
-    private WalReader CreateWalReader(List<TableMapping>? mappings = null)
+    private MappingResolver CreateResolver(Dictionary<string, SchemaMapping>? schemas = null)
     {
-        var replicationSettings = new ReplicationSettings { SlotName = "prime_slot" };
-        
-        return new WalReader(
-            "host=localhost dbname=prime",
-            replicationSettings,
-            mappings ?? CreateDefaultMappings(),
-            new KafkaPublisher("localhost:9092", "prime.cdc", TestLogger.Create<KafkaPublisher>()),
-            TestLogger.Create<WalReader>());
+        return new MappingResolver(
+            schemas ?? CreateDefaultSchemaMappings(),
+            TestLogger.Create<MappingResolver>());
     }
 
     [Fact]
-    public void ParseTestDecodingData_InsertContract_ShouldReturnCdcMessage()
+    public void Resolve_ExistingTable_ShouldReturnMapping()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.contracts: INSERT: contract_id[bigint]:1 product_code[character varying]:'Prime.Family' status[character varying]:'active'";
+        var resolver = CreateResolver();
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var mapping = resolver.Resolve("prime", "contracts");
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("prime", result!.Product);
-        Assert.Equal("contracts", result.Table);
-        Assert.Equal("INSERT", result.Op);
-        Assert.Equal("1", result.Key["contract_id"].ToString());
-        Assert.NotNull(result.After);
-        Assert.Equal("1", result.After!["contract_id"].ToString());
-        Assert.Equal("Prime.Family", result.After!["product_code"]);
-        Assert.Equal("active", result.After!["status"]);
+        Assert.NotNull(mapping);
+        Assert.Contains("contract_id", mapping!.Key);
     }
 
     [Fact]
-    public void ParseTestDecodingData_DeletePayment_ShouldReturnBefore()
+    public void Resolve_UnknownSchema_ShouldReturnNull()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.payments: DELETE: payment_id[bigint]:123 contract_id[bigint]:456 amount[numeric]:'100.50'";
+        var resolver = CreateResolver();
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var mapping = resolver.Resolve("flex", "contracts");
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("prime", result!.Product);
-        Assert.Equal("payments", result.Table);
-        Assert.Equal("DELETE", result.Op);
-        Assert.NotNull(result.Before);
-        Assert.Equal("123", result.Before!["payment_id"].ToString());
-        Assert.Equal("456", result.Before!["contract_id"].ToString());
-        Assert.Null(result.After);
+        Assert.Null(mapping);
     }
 
     [Fact]
-    public void ParseTestDecodingData_UpdatePayment_ShouldReturnBeforeAndAfter()
+    public void Resolve_UnknownTable_ShouldReturnNull()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.payments: UPDATE: old-key: payment_id[bigint]:123 amount[numeric]:'100.50' new-tuple: payment_id[bigint]:123 amount[numeric]:'200.00'";
+        var resolver = CreateResolver();
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var mapping = resolver.Resolve("prime", "unknown_table");
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("UPDATE", result!.Op);
-        Assert.NotNull(result.Before);
-        Assert.Equal("123", result.Before!["payment_id"].ToString());
-        Assert.Equal("100.50", result.Before!["amount"]);
-        Assert.NotNull(result.After);
-        Assert.Equal("123", result.After!["payment_id"].ToString());
-        Assert.Equal("200.00", result.After!["amount"]);
+        Assert.Null(mapping);
     }
 
     [Fact]
-    public void ParseTestDecodingData_BeginMarker_ShouldReturnNull()
+    public void Resolve_TableWithoutTopic_ShouldUseDefaultTopic()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
+        var resolver = CreateResolver();
+
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { "BEGIN:1715012345678:1" });
+        var mapping = resolver.Resolve("prime", "contracts");
 
         // Assert
-        Assert.Null(result);
+        Assert.NotNull(mapping);
+        Assert.NotEmpty(mapping!.Topic);
+        Assert.Contains("prime.cdc", mapping.Topic);
     }
 
     [Fact]
-    public void ParseTestDecodingData_CommitMarker_ShouldReturnNull()
+    public void Resolve_TableWithCustomTopic_ShouldUseCustomTopic()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
+        var schemas = new Dictionary<string, SchemaMapping>
+        {
+            {
+                "prime",
+                new SchemaMapping
+                {
+                    DefaultTopic = new List<string> { "prime.cdc" },
+                    Tables = new Dictionary<string, TableMapping>
+                    {
+                        {
+                            "special_table",
+                            new TableMapping
+                            {
+                                Key = new List<string> { "id" },
+                                Topic = new List<string> { "custom.topic" }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        var resolver = CreateResolver(schemas);
+
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { "COMMIT:1715012345678" });
+        var mapping = resolver.Resolve("prime", "special_table");
 
         // Assert
-        Assert.Null(result);
+        Assert.NotNull(mapping);
+        Assert.Equal("custom.topic", mapping!.Topic[0]);
     }
 
     [Fact]
-    public void ParseTestDecodingData_WrongSchema_ShouldReturnNull()
+    public void Resolve_TableWithExcludeColumns_ShouldReturnExcludeList()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
+        var schemas = new Dictionary<string, SchemaMapping>
+        {
+            {
+                "prime",
+                new SchemaMapping
+                {
+                    DefaultTopic = new List<string> { "prime.cdc" },
+                    Tables = new Dictionary<string, TableMapping>
+                    {
+                        {
+                            "payments",
+                            new TableMapping
+                            {
+                                Key = new List<string> { "payment_id" },
+                                Exclude = new List<string> { "internal_note", "audit_data" }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        var resolver = CreateResolver(schemas);
+
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { "table flex.contracts: INSERT: contract_id[bigint]:1" });
+        var mapping = resolver.Resolve("prime", "payments");
 
         // Assert
-        Assert.Null(result);
+        Assert.NotNull(mapping);
+        Assert.Contains("internal_note", mapping!.Exclude);
+        Assert.Contains("audit_data", mapping.Exclude);
     }
 
     [Fact]
-    public void ParseTestDecodingData_UnmappedTable_ShouldReturnNull()
+    public void CdcSerializer_Serialize_ShouldReturnValidJson()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Table = "contracts",
+            Op = "INSERT",
+            Key = new Dictionary<string, object> { { "contract_id", 123 } },
+            After = new Dictionary<string, object?>
+            {
+                { "contract_id", 123 },
+                { "product_code", "Prime.Family" },
+                { "status", "active" }
+            },
+            TsMs = 1715012345678
+        };
+
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { "table prime.unknown_table: INSERT: id[bigint]:1" });
+        var json = CdcSerializer.Serialize(message);
 
         // Assert
-        Assert.Null(result);
+        Assert.NotNull(json);
+        Assert.Contains("\"product\":\"prime\"", json);
+        Assert.Contains("\"entity\":\"contracts\"", json);
+        Assert.Contains("\"op\":\"INSERT\"", json);
     }
 
     [Fact]
-    public void ParseTestDecodingData_InvalidFormat_ShouldReturnNull()
+    public void CdcSerializer_Deserialize_ShouldReturnCorrectMessage()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
+        var json = @"{
+            ""product"": ""prime"",
+            ""entity"": ""contracts"",
+            ""op"": ""INSERT"",
+            ""key"": {""contract_id"": 123},
+            ""after"": {""contract_id"": 123, ""product_code"": ""Prime.Family""},
+            ""ts_ms"": 1715012345678
+        }";
+
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { "invalid format" });
+        var message = CdcSerializer.Deserialize(json);
 
         // Assert
-        Assert.Null(result);
+        Assert.Equal("prime", message.Product);
+        Assert.Equal("contracts", message.Table);
+        Assert.Equal("INSERT", message.Op);
+        Assert.Equal("123", message.Key["contract_id"].ToString());
+        Assert.Equal(1715012345678, message.TsMs);
     }
 
     [Fact]
-    public void ParseTestDecodingData_ParticipantInsert_ShouldNotHaveAggregate()
+    public void CdcSerializer_Deserialize_WithNullValues_ShouldWork()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.participants: INSERT: participant_id[bigint]:1 name[character varying]:'John Doe'";
+        var json = @"{
+            ""product"": ""prime"",
+            ""entity"": ""payments"",
+            ""op"": ""UPDATE"",
+            ""key"": {""payment_id"": 456},
+            ""before"": {""payment_id"": 456, ""amount"": 100.0},
+            ""after"": {""payment_id"": 456, ""amount"": 200.0, ""notes"": null},
+            ""ts_ms"": 1715012345678
+        }";
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var message = CdcSerializer.Deserialize(json);
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("participants", result!.Table);
+        Assert.NotNull(message.Before);
+        Assert.NotNull(message.After);
+        Assert.Equal("200.0", message.After!["amount"]?.ToString());
+        Assert.Null(message.After!["notes"]);
     }
 
     [Fact]
-    public void ParseTestDecodingData_StringValuesWithQuotes_ShouldParseCorrectly()
+    public void CdcSerializer_Serialize_Deserialize_RoundTrip()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.contracts: INSERT: contract_id[bigint]:1 product_code[character varying]:'Prime.Extended' description[character varying]:'Test description with spaces'";
+        var original = new CdcMessage
+        {
+            Product = "prime",
+            Table = "accounts",
+            Op = "UPDATE",
+            Key = new Dictionary<string, object> { { "account_id", 999 } },
+            Before = new Dictionary<string, object?> { { "account_id", 999 }, { "status", "inactive" } },
+            After = new Dictionary<string, object?> { { "account_id", 999 }, { "status", "active" } },
+            TsMs = 1715012345678
+        };
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var json = CdcSerializer.Serialize(original);
+        var deserialized = CdcSerializer.Deserialize(json);
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("Prime.Extended", result!.After!["product_code"]);
-        Assert.Equal("Test description with spaces", result.After!["description"]);
+        Assert.Equal(original.Product, deserialized.Product);
+        Assert.Equal(original.Table, deserialized.Table);
+        Assert.Equal(original.Op, deserialized.Op);
+        Assert.Equal(original.TsMs, deserialized.TsMs);
+        Assert.Equal(original.Key.Count, deserialized.Key.Count);
     }
 
     [Fact]
-    public void ParseTestDecodingData_NullValues_ShouldHandleNull()
+    public void CdcSerializer_Deserialize_InvalidJson_ShouldThrow()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.contracts: INSERT: contract_id[bigint]:1 closed_at[timestamp]:null";
+        var invalidJson = "not valid json";
 
-        // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.Null(result!.After!["closed_at"]);
+        // Act & Assert
+        Assert.Throws<System.Text.Json.JsonException>(() => CdcSerializer.Deserialize(invalidJson));
     }
 
     [Fact]
-    public void ParseTestDecodingData_AccountInsert_ShouldHaveAggregate()
+    public void CdcSerializer_Serialize_EmptyMessage_ShouldReturnValidJson()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.accounts: INSERT: account_id[bigint]:1 contract_id[bigint]:999 balance[numeric]:'1000.00'";
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Table = "contracts",
+            Op = "INSERT"
+        };
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var json = CdcSerializer.Serialize(message);
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("accounts", result!.Table);
+        Assert.NotNull(json);
+        Assert.Contains("\"product\":\"prime\"", json);
+        Assert.Contains("\"entity\":\"contracts\"", json);
     }
 
     [Fact]
-    public void ParseTestDecodingData_UpdateWithBeforeAndAfter_ShouldHandle()
+    public void CdcSerializer_Deserialize_WithComplexKey_ShouldWork()
     {
         // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.contracts: UPDATE: old-key: contract_id[bigint]:1 status[character varying]:'pending' new-tuple: contract_id[bigint]:1 status[character varying]:'active'";
+        var json = @"{
+            ""product"": ""prime"",
+            ""entity"": ""payments"",
+            ""op"": ""INSERT"",
+            ""key"": {""payment_id"": 123, ""operation_id"": 456},
+            ""after"": {""payment_id"": 123, ""operation_id"": 456, ""amount"": 500.75},
+            ""ts_ms"": 1715012345678
+        }";
 
         // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        var message = CdcSerializer.Deserialize(json);
 
         // Assert
-        Assert.NotNull(result);
-        Assert.Equal("UPDATE", result!.Op);
-        Assert.Equal("pending", result.Before!["status"]);
-        Assert.Equal("active", result.After!["status"]);
+        Assert.Equal(2, message.Key.Count);
+        Assert.Equal("123", message.Key["payment_id"].ToString());
+        Assert.Equal("456", message.Key["operation_id"].ToString());
     }
 
     [Fact]
-    public void ParseTestDecodingData_NumericValues_ShouldParseAsString()
+    public void KafkaPublisher_Constructor_ShouldNotThrow()
     {
-        // Arrange
-        var walReader = CreateWalReader();
-        var method = typeof(WalReader).GetMethod("ParseTestDecodingData", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        
-        var data = "table prime.payments: INSERT: payment_id[bigint]:1 amount[numeric]:'1234.56'";
-
-        // Act
-        var result = (CdcMessage?)method!.Invoke(walReader, new object[] { data });
+        // Arrange & Act
+        var publisher = new KafkaPublisher("localhost:9092", TestLogger.Create<KafkaPublisher>());
 
         // Assert
-        Assert.NotNull(result);
-        // Значения парсятся как строки из test_decoding
-        Assert.Equal("1", result!.Key["payment_id"].ToString());
-        Assert.Equal("1234.56", result.After!["amount"]);
+        Assert.NotNull(publisher);
+        publisher.Dispose();
+    }
+
+    [Fact]
+    public void MappingResolver_Constructor_ShouldNotThrow()
+    {
+        // Arrange & Act
+        var resolver = CreateResolver();
+
+        // Assert
+        Assert.NotNull(resolver);
     }
 }

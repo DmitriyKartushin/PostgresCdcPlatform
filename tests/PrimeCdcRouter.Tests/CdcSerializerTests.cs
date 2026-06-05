@@ -1,4 +1,5 @@
 using PrimeCdcRouter.Serialization;
+using Shared;
 
 namespace PrimeCdcRouter.Tests;
 
