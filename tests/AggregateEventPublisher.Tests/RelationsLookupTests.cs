@@ -3,7 +3,7 @@ namespace AggregateEventPublisher.Tests;
 public class RelationsLookupTests
 {
     [Fact]
-    public async Task FindContractIdAsync_WithNoRelations_ShouldReturnNull()
+    public async Task LookupIdAsync_WithNoRelations_ShouldReturnNull()
     {
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
@@ -14,14 +14,14 @@ public class RelationsLookupTests
         var currentRow = new Dictionary<string, object?> { { "payment_id", 123 } };
 
         // Act
-        var result = await lookup.FindContractIdAsync("unknown_table", currentRow);
+        var result = await lookup.LookupIdAsync("unknown_table", currentRow, "contract_id");
 
         // Assert
         Assert.Null(result);
     }
 
     [Fact]
-    public async Task FindContractIdAsync_WithMissingPkColumn_ShouldReturnNull()
+    public async Task LookupIdAsync_WithMissingPkColumn_ShouldReturnNull()
     {
         // Arrange
         var relations = new Dictionary<string, RelationEntry>
@@ -31,7 +31,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "payment_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>()
                 }
             }
@@ -43,7 +43,7 @@ public class RelationsLookupTests
         var currentRow = new Dictionary<string, object?> { { "other_column", 123 } }; // payment_id отсутствует
 
         // Act
-        var result = await lookup.FindContractIdAsync("payments", currentRow);
+        var result = await lookup.LookupIdAsync("payments", currentRow, "contract_id");
 
         // Assert
         Assert.Null(result);
@@ -60,7 +60,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "contract_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>()
                 }
             }
@@ -79,7 +79,8 @@ public class RelationsLookupTests
         Assert.Contains("prime.contracts", sql);
         Assert.Contains("@id", sql);
         // Проверяем что WHERE использует правильный параметр
-        Assert.Contains("contract_id = @id", sql.ToLowerInvariant());
+        // Без JOIN'ов — entity.column без schema (FROM уже содержит schema)
+        Assert.Contains("contracts.contract_id = @id", sql.ToLowerInvariant());
     }
 
     [Fact]
@@ -93,7 +94,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "payment_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
@@ -132,7 +133,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "payment_id",
-                    ContractIdColumn = "contracts.contract_id",
+                    TargetColumn = "contracts.contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
@@ -179,7 +180,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "payment_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
@@ -219,7 +220,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "status_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
@@ -266,7 +267,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "status_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
@@ -343,7 +344,7 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "beneficiary_id",
-                    ContractIdColumn = "contract_id",
+                    TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
@@ -382,5 +383,79 @@ public class RelationsLookupTests
         Assert.Contains("FROM prime.participants AS p", sql);
         Assert.Contains("JOIN prime.contracts AS c ON c.participant_id = p.participant_id", sql);
         Assert.Contains("WHERE prime.beneficiaries.beneficiary_id = @id", sql);
+    }
+
+    [Fact]
+    public async Task LookupIdAsync_WithTargetColumnInRow_ShouldReturnWithoutSql()
+    {
+        // Arrange — contract_id уже есть в currentRow
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "contracts",
+                new RelationEntry
+                {
+                    PkColumn = "contract_id",
+                    TargetColumn = "contract_id",
+                    Joins = new List<RelationJoin>()
+                }
+            }
+        };
+        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+        var logger = TestLogger.Create<RelationsLookup>();
+
+        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var currentRow = new Dictionary<string, object?>
+        {
+            { "contract_id", 456L },
+            { "status", "active" }
+        };
+
+        // Act
+        var result = await lookup.LookupIdAsync("contracts", currentRow, "contract_id");
+
+        // Assert — должен вернуть 456 без SQL-запроса
+        Assert.Equal(456L, result);
+    }
+
+    [Fact]
+    public async Task LookupIdAsync_WithTargetColumnInRowViaAlias_ShouldReturnWithoutSql()
+    {
+        // Arrange — TargetColumn = "contracts.contract_id", но в currentRow есть "contract_id"
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "payments",
+                new RelationEntry
+                {
+                    PkColumn = "payment_id",
+                    TargetColumn = "contracts.contract_id",
+                    Joins = new List<RelationJoin>
+                    {
+                        new RelationJoin
+                        {
+                            Table = "contracts",
+                            On = "payments.contract_id = contracts.contract_id"
+                        }
+                    }
+                }
+            }
+        };
+        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+        var logger = TestLogger.Create<RelationsLookup>();
+
+        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var currentRow = new Dictionary<string, object?>
+        {
+            { "contract_id", 789L },
+            { "payment_id", 123 },
+            { "amount", 100.50m }
+        };
+
+        // Act
+        var result = await lookup.LookupIdAsync("payments", currentRow, "contracts.contract_id");
+
+        // Assert — должен вернуть 789 без SQL-запроса
+        Assert.Equal(789L, result);
     }
 }

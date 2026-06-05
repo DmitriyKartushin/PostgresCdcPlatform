@@ -40,6 +40,9 @@ GO
 
 ------------------------------------------------------------
 -- 4. TABLES
+-- ВАЖНО: Все PRIMARY KEY — BIGINT NOT NULL (без IDENTITY).
+-- Source of truth — PostgreSQL. ID генерируются в PG и приходят через CDC.
+-- IDENTITY в MSSQL привело бы к рассинхронизации ID между базами.
 ------------------------------------------------------------
 
 -------------------------
@@ -47,7 +50,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.contracts', 'U') IS NULL
 CREATE TABLE prime.contracts (
-    contract_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    contract_id BIGINT NOT NULL PRIMARY KEY,
     product_code NVARCHAR(MAX) NOT NULL,
     participant_id BIGINT NOT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'active',
@@ -61,7 +64,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.contract_statuses', 'U') IS NULL
 CREATE TABLE prime.contract_statuses (
-    status_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    status_id BIGINT NOT NULL PRIMARY KEY,
     contract_id BIGINT NOT NULL,
     status VARCHAR(50) NOT NULL,
     changed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -79,7 +82,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.participants', 'U') IS NULL
 CREATE TABLE prime.participants (
-    participant_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    participant_id BIGINT NOT NULL PRIMARY KEY,
     full_name NVARCHAR(255) NOT NULL,
     birth_date DATE,
     status VARCHAR(50) NOT NULL DEFAULT 'active',
@@ -92,7 +95,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.beneficiaries', 'U') IS NULL
 CREATE TABLE prime.beneficiaries (
-    beneficiary_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    beneficiary_id BIGINT NOT NULL PRIMARY KEY,
     participant_id BIGINT NOT NULL,
     relation_type VARCHAR(100) NOT NULL,
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -110,7 +113,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.accounts', 'U') IS NULL
 CREATE TABLE prime.accounts (
-    account_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    account_id BIGINT NOT NULL PRIMARY KEY,
     contract_id BIGINT NOT NULL,
     account_type VARCHAR(50) NOT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'active',
@@ -129,7 +132,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.account_balances', 'U') IS NULL
 CREATE TABLE prime.account_balances (
-    balance_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    balance_id BIGINT NOT NULL PRIMARY KEY,
     account_id BIGINT NOT NULL,
     amount DECIMAL(18,2) NOT NULL DEFAULT 0,
     updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -147,7 +150,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.operations', 'U') IS NULL
 CREATE TABLE prime.operations (
-    operation_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    operation_id BIGINT NOT NULL PRIMARY KEY,
     contract_id BIGINT,
     operation_type VARCHAR(100) NOT NULL,
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -165,7 +168,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.operation_items', 'U') IS NULL
 CREATE TABLE prime.operation_items (
-    item_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    item_id BIGINT NOT NULL PRIMARY KEY,
     operation_id BIGINT NOT NULL,
     amount DECIMAL(18,2) NOT NULL,
     metadata NVARCHAR(MAX),
@@ -183,7 +186,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.payments', 'U') IS NULL
 CREATE TABLE prime.payments (
-    payment_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    payment_id BIGINT NOT NULL PRIMARY KEY,
     external_ref NVARCHAR(255),
     amount DECIMAL(18,2) NOT NULL,
     operation_id BIGINT,
@@ -202,7 +205,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.payment_statuses', 'U') IS NULL
 CREATE TABLE prime.payment_statuses (
-    status_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    status_id BIGINT NOT NULL PRIMARY KEY,
     payment_id BIGINT NOT NULL,
     status VARCHAR(50) NOT NULL,
     changed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -220,7 +223,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.requests', 'U') IS NULL
 CREATE TABLE prime.requests (
-    request_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    request_id BIGINT NOT NULL PRIMARY KEY,
     contract_id BIGINT NOT NULL,
     request_type VARCHAR(100) NOT NULL,
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -238,7 +241,7 @@ GO
 -------------------------
 IF OBJECT_ID('prime.request_statuses', 'U') IS NULL
 CREATE TABLE prime.request_statuses (
-    status_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    status_id BIGINT NOT NULL PRIMARY KEY,
     request_id BIGINT NOT NULL,
     status VARCHAR(50) NOT NULL,
     changed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),

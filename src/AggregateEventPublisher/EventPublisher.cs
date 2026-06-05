@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Confluent.Kafka;
 
 namespace AggregateEventPublisher;
@@ -6,7 +8,7 @@ namespace AggregateEventPublisher;
 /// <summary>
 /// Публикует события агрегатов в contract.events.
 /// </summary>
-public class EventPublisher : IDisposable
+public class EventPublisher : IEventPublisher, IDisposable
 {
     private readonly IProducer<string, string> _producer;
     private readonly string _topic;

@@ -1,33 +1,53 @@
+using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging;
 using Shared;
 
 namespace AggregateEventPublisher;
 
 /// <summary>
-/// Читает CDC-события из Kafka, находит contract_id через relations,
-/// публикует события агрегатов в contract.events.
+/// Читает CDC-события из Kafka, находит целевой ID (например, contract_id) через relations,
+/// публикует события агрегатов в выходной топик.
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
     private readonly IConsumer<string, string> _consumer;
-    private readonly RelationsLookup _relationsLookup;
-    private readonly EventPublisher _eventPublisher;
+    private readonly IRelationsLookup _relationsLookup;
+    private readonly IEventPublisher _eventPublisher;
     private readonly ILogger<CdcConsumerService> _logger;
     private readonly List<string> _topics;
+    private readonly string _aggregateType;
+    private readonly string _aggregateIdColumn;
 
     public CdcConsumerService(
         string bootstrapServers,
         string groupId,
         List<string> topics,
-        RelationsLookup relationsLookup,
-        EventPublisher eventPublisher,
+        IRelationsLookup relationsLookup,
+        IEventPublisher eventPublisher,
+        string aggregateType,
+        string aggregateIdColumn,
         ILogger<CdcConsumerService> logger)
     {
+        ArgumentNullException.ThrowIfNull(relationsLookup);
+        ArgumentNullException.ThrowIfNull(eventPublisher);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(topics);
+        if (topics.Count == 0)
+            throw new ArgumentException("Topics collection must not be empty", nameof(topics));
+        if (string.IsNullOrWhiteSpace(aggregateType))
+            throw new ArgumentException("Aggregate type must not be empty", nameof(aggregateType));
+        if (string.IsNullOrWhiteSpace(aggregateIdColumn))
+            throw new ArgumentException("Aggregate ID column must not be empty", nameof(aggregateIdColumn));
+
         _relationsLookup = relationsLookup;
         _eventPublisher = eventPublisher;
         _logger = logger;
         _topics = topics;
+        _aggregateType = aggregateType;
+        _aggregateIdColumn = aggregateIdColumn;
 
         var config = new ConsumerConfig
         {
@@ -45,7 +65,8 @@ public class CdcConsumerService : BackgroundService
             })
             .Build();
 
-        _logger.LogInformation("CdcConsumerService initialized. Topics: {Topics}", string.Join(", ", topics));
+        _logger.LogInformation("CdcConsumerService initialized. Topics: {Topics}, AggregateType: {AggregateType}, IdColumn: {IdColumn}",
+            string.Join(", ", topics), _aggregateType, _aggregateIdColumn);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -92,7 +113,7 @@ public class CdcConsumerService : BackgroundService
                 return;
             }
 
-            // Находим contract_id через relations
+            // Находим целевой ID через relations
             var currentRow = cdcMessage.After ?? cdcMessage.Before;
             if (currentRow == null)
             {
@@ -100,21 +121,22 @@ public class CdcConsumerService : BackgroundService
                 return;
             }
 
-            var contractId = await _relationsLookup.FindContractIdAsync(
+            var aggregateId = await _relationsLookup.LookupIdAsync(
                 cdcMessage.Entity,
                 currentRow,
+                _aggregateIdColumn,
                 cancellationToken);
-            if (contractId == null)
+            if (aggregateId == null)
             {
-                _logger.LogDebug("No contract_id found for entity={Entity}, skipping", cdcMessage.Entity);
+                _logger.LogDebug("No {IdColumn} found for entity={Entity}, skipping", _aggregateIdColumn, cdcMessage.Entity);
                 return;
             }
 
             // Публикуем событие агрегата
             var aggregateEvent = new AggregateEvent
             {
-                AggregateType = "contract",
-                AggregateId = contractId,
+                AggregateType = _aggregateType,
+                AggregateId = aggregateId,
                 EventType = cdcMessage.Op,
                 SourceEntity = cdcMessage.Entity,
                 SourceOp = cdcMessage.Op,

@@ -89,6 +89,12 @@ public class IntegrationRepository : IIntegrationRepository
         {
             parameters.Add(kvp.Key, kvp.Value ?? DBNull.Value);
         }
+        // Добавляем параметры из key для WHERE условия
+        // Например, для contracts: WHERE [contract_id]=@contract_id
+        foreach (var kvp in convertedKey)
+        {
+            parameters.Add(kvp.Key, kvp.Value ?? DBNull.Value);
+        }
 
         var sql = $"UPDATE {fullTableName} SET {setClause} WHERE {keyConditionStr}";
         await conn.ExecuteAsync(sql, parameters).WaitAsync(ct);

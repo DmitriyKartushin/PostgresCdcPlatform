@@ -1,12 +1,6 @@
-connection_string: "Host=prime-db;Port=5432;Database=prime_db;Username=prime_user;Password=prime_pass"
-schema: "prime"
-
-kafka:
-  bootstrap_servers: "kafka:9092"
-  group_id: "aggregate-event-publisher"
-  topics:
-    - "prime.cdc"
-  output_topic: "contract.events"
+aggregate:
+  type: "contract"
+  id_column: "contract_id"
 
 relations:
   contracts:

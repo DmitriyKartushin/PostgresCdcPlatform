@@ -1,7 +1,6 @@
-using System.Data;
 using System.Text.RegularExpressions;
-using Microsoft.Extensions.Logging;
 using Npgsql;
+using YamlDotNet.Serialization;
 
 namespace AggregateEventPublisher;
 
@@ -22,9 +21,11 @@ public class RelationJoin
 public class RelationEntry
 {
     /// <summary>
-    /// Колонка, содержащая contract_id (например, "contracts.contract_id" или "contract_id").
+    /// Целевая колонка, значение которой нужно найти (например, "contract_id", "policy_id").
+    /// Может быть с алиасом таблицы: "contracts.contract_id" или просто "contract_id".
     /// </summary>
-    public string ContractIdColumn { get; set; } = string.Empty;
+    [YamlMember(Alias = "contract_id_column")]
+    public string TargetColumn { get; set; } = string.Empty;
 
     /// <summary>
     /// Колонка первичного ключа в исходной таблице.
@@ -41,7 +42,7 @@ public class RelationEntry
 /// Сервис для поиска contract_id через SQL-запросы с JOIN'ами.
 /// Для каждой таблицы используется один запрос, который возвращает contract_id.
 /// </summary>
-public class RelationsLookup
+public class RelationsLookup : IRelationsLookup
 {
     private readonly Dictionary<string, RelationEntry> _relations;
     private readonly string _connectionString;
@@ -61,21 +62,33 @@ public class RelationsLookup
     }
 
     /// <summary>
-    /// Находит contract_id для данной записи, выполняя SQL-запрос с JOIN'ами.
+    /// Находит целевой ID для данной записи, выполняя SQL-запрос с JOIN'ами.
+    /// Если целевая колонка уже присутствует в currentRow — возвращает без SQL-запроса.
     /// </summary>
     /// <param name="entity">Имя таблицы (например, "payments")</param>
     /// <param name="currentRow">Данные записи из CDC-сообщения</param>
+    /// <param name="targetColumn">Целевая колонка (например, "contract_id", "policy_id")</param>
     /// <param name="cancellationToken">Токен отмены</param>
-    /// <returns>contract_id или null, если не найден</returns>
-    public virtual async Task<object?> FindContractIdAsync(
+    /// <returns>Значение целевого ID или null, если не найден</returns>
+    public virtual async Task<object?> LookupIdAsync(
         string entity,
         Dictionary<string, object?> currentRow,
+        string targetColumn,
         CancellationToken cancellationToken = default)
     {
         if (!_relations.TryGetValue(entity, out var relationConfig))
         {
             _logger.LogWarning("No relations configured for entity: {Entity}", entity);
             return null;
+        }
+
+        // Оптимизация: если целевая колонка уже есть в currentRow — возвращаем без SQL
+        var columnName = ExtractColumnName(targetColumn);
+        if (columnName != null && currentRow.TryGetValue(columnName, out var existingValue) && existingValue != null)
+        {
+            _logger.LogDebug("{TargetColumn}={Value} already present in row for entity={Entity}, skipping SQL lookup",
+                targetColumn, existingValue, entity);
+            return existingValue;
         }
 
         // Извлекаем значение первичного ключа из строки
@@ -99,16 +112,30 @@ public class RelationsLookup
             var result = await cmd.ExecuteScalarAsync(cancellationToken);
 
             if (result != null)
-                _logger.LogDebug("Found contract_id={ContractId} for entity={Entity}, pk={PkValue}",
-                    result, entity, pkValue);
+                _logger.LogDebug("Found {TargetColumn}={Value} for entity={Entity}, pk={PkValue}",
+                    targetColumn, result, entity, pkValue);
 
             return result;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to lookup contract_id: {SQL}", sql);
+            _logger.LogError(ex, "Failed to lookup {TargetColumn}: {SQL}", targetColumn, sql);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Извлекает имя колонки из составного имени.
+    /// "contract_id" → "contract_id"
+    /// "contracts.contract_id" → "contract_id"
+    /// </summary>
+    private static string? ExtractColumnName(string columnName)
+    {
+        if (string.IsNullOrEmpty(columnName))
+            return null;
+
+        var dotIndex = columnName.LastIndexOf('.');
+        return dotIndex >= 0 ? columnName[(dotIndex + 1)..] : columnName;
     }
 
     /// <summary>
@@ -117,12 +144,14 @@ public class RelationsLookup
     private string BuildSql(string entity, RelationEntry config)
     {
         // Определяем SELECT колонку
-        var selectColumn = ResolveColumnName(config.ContractIdColumn);
+        var selectColumn = ResolveColumnName(config.TargetColumn);
 
         // Если нет JOIN'ов — простой запрос
         if (config.Joins.Count == 0)
         {
-            var whereColumn = ResolveColumnName($"{entity}.{config.PkColumn}");
+            // WHERE условие: используем entity.column без schema,
+            // т.к. FROM уже содержит schema.entity
+            var whereColumn = $"{entity}.{config.PkColumn}";
             return $"SELECT {selectColumn} FROM {_schema}.{entity} WHERE {whereColumn} = @id";
         }
 

@@ -1,5 +1,6 @@
 using AggregateEventPublisher;
 using AggregateEventPublisher.Config;
+using Microsoft.Extensions.Logging;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -7,7 +8,7 @@ try
 {
     var builder = Host.CreateApplicationBuilder(args);
 
-    // Load YAML settings
+    // Load domain-specific settings from YAML (relations, aggregate)
     var yamlPath = Path.Combine(AppContext.BaseDirectory, "appsettings.yaml");
     if (!File.Exists(yamlPath))
     {
@@ -23,30 +24,24 @@ try
 
     var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent);
 
-    // Extract settings
-    if (!yamlRoot.TryGetValue("connection_string", out var connStrObj) || connStrObj == null)
-    {
-        Console.Error.WriteLine("connection_string is missing in appsettings.yaml");
-        return;
-    }
-    var connectionString = connStrObj.ToString()!;
-
-    var schema = yamlRoot.GetValueOrDefault("schema")?.ToString() ?? "public";
-
     var serializer = new SerializerBuilder()
         .Build();
 
-    // Load Kafka settings
-    if (!yamlRoot.TryGetValue("kafka", out var kafkaObj) || kafkaObj == null)
+    // Load aggregate settings from YAML
+    var aggregateType = "contract";
+    var aggregateIdColumn = "contract_id";
+    if (yamlRoot.TryGetValue("aggregate", out var aggregateObj) && aggregateObj != null)
     {
-        Console.Error.WriteLine("kafka section is missing in appsettings.yaml");
-        return;
+        var aggregateYaml = serializer.Serialize(aggregateObj);
+        var aggregateSettings = deserializer.Deserialize<AggregateSettings>(aggregateYaml);
+        if (aggregateSettings != null)
+        {
+            aggregateType = aggregateSettings.Type;
+            aggregateIdColumn = aggregateSettings.IdColumn;
+        }
     }
-    var kafkaYaml = serializer.Serialize(kafkaObj);
-    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(kafkaYaml)
-        ?? throw new InvalidOperationException("Failed to deserialize Kafka settings");
 
-    // Load relations
+    // Load relations from YAML
     if (!yamlRoot.TryGetValue("relations", out var relationsObj) || relationsObj == null)
     {
         Console.Error.WriteLine("relations section is missing in appsettings.yaml");
@@ -56,16 +51,25 @@ try
     var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(relationsYaml)
         ?? new Dictionary<string, RelationEntry>();
 
+    // Load infrastructure settings from appsettings.json via IConfiguration
+    var connectionString = builder.Configuration.GetSection("AggregateEventPublisher:ConnectionString").Value
+        ?? throw new InvalidOperationException("AggregateEventPublisher:ConnectionString is missing in appsettings.json");
+
+    var schema = builder.Configuration.GetSection("AggregateEventPublisher:Schema").Value ?? "public";
+
+    var kafkaSettings = new KafkaSettings();
+    builder.Configuration.GetSection("AggregateEventPublisher:Kafka").Bind(kafkaSettings);
+
     // Register services
     builder.Services.AddSingleton(kafkaSettings);
 
-    builder.Services.AddSingleton<RelationsLookup>(sp =>
+    builder.Services.AddSingleton<IRelationsLookup>(sp =>
     {
         var logger = sp.GetRequiredService<ILogger<RelationsLookup>>();
         return new RelationsLookup(relationsDict, connectionString, schema, logger);
     });
 
-    builder.Services.AddSingleton<EventPublisher>(sp =>
+    builder.Services.AddSingleton<IEventPublisher>(sp =>
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
         var logger = sp.GetRequiredService<ILogger<EventPublisher>>();
@@ -78,8 +82,8 @@ try
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
-        var relationsLookup = sp.GetRequiredService<RelationsLookup>();
-        var eventPublisher = sp.GetRequiredService<EventPublisher>();
+        var relationsLookup = sp.GetRequiredService<IRelationsLookup>();
+        var eventPublisher = sp.GetRequiredService<IEventPublisher>();
         var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
         return new CdcConsumerService(
             settings.BootstrapServers,
@@ -87,6 +91,8 @@ try
             settings.Topics,
             relationsLookup,
             eventPublisher,
+            aggregateType,
+            aggregateIdColumn,
             logger);
     });
 
