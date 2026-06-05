@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Confluent.Kafka;
-using Serilog;
 using Shared;
 
 namespace AggregateEventPublisher;
@@ -95,7 +94,11 @@ public class CdcConsumerService : BackgroundService
 
             // Находим contract_id через relations
             var currentRow = cdcMessage.After ?? cdcMessage.Before;
-            if (currentRow == null) return;
+            if (currentRow == null)
+            {
+                _logger.Debug("No row data in CDC message for entity={Entity}, op={Op}", cdcMessage.Entity, cdcMessage.Op);
+                return;
+            }
 
             var contractId = await _relationsLookup.FindContractIdAsync(
                 cdcMessage.Entity,

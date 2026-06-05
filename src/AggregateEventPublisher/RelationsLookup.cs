@@ -1,5 +1,6 @@
+using System.Data;
+using System.Text.RegularExpressions;
 using Npgsql;
-using Serilog;
 
 namespace AggregateEventPublisher;
 
@@ -65,7 +66,7 @@ public class RelationsLookup
     /// <param name="currentRow">Данные записи из CDC-сообщения</param>
     /// <param name="cancellationToken">Токен отмены</param>
     /// <returns>contract_id или null, если не найден</returns>
-    public async Task<object?> FindContractIdAsync(
+    public virtual async Task<object?> FindContractIdAsync(
         string entity,
         Dictionary<string, object?> currentRow,
         CancellationToken cancellationToken = default)
@@ -85,7 +86,7 @@ public class RelationsLookup
         }
 
         // Строим SQL-запрос
-        var sql = BuildSql(entity, relationConfig, pkValue);
+        var sql = BuildSql(entity, relationConfig);
 
         try
         {
@@ -93,6 +94,7 @@ public class RelationsLookup
             await conn.OpenAsync(cancellationToken);
 
             await using var cmd = new NpgsqlCommand(sql, conn);
+            cmd.Parameters.AddWithValue("@id", pkValue);
             var result = await cmd.ExecuteScalarAsync(cancellationToken);
 
             if (result != null)
@@ -111,7 +113,7 @@ public class RelationsLookup
     /// <summary>
     /// Строит SQL-запрос из конфигурации relations.
     /// </summary>
-    private string BuildSql(string entity, RelationEntry config, object pkValue)
+    private string BuildSql(string entity, RelationEntry config)
     {
         // Определяем SELECT колонку
         var selectColumn = ResolveColumnName(config.ContractIdColumn);
@@ -124,6 +126,7 @@ public class RelationsLookup
         }
 
         // Строим FROM + JOIN'ы
+        // Первый JOIN — это FROM-таблица (целевая таблица, где лежит contract_id)
         var firstJoin = config.Joins[0];
         var fromClause = $"{_schema}.{firstJoin.Table}";
         if (!string.IsNullOrEmpty(firstJoin.Alias))
@@ -132,6 +135,11 @@ public class RelationsLookup
         var joinClauses = new List<string>();
         string? whereClause = null;
 
+        // Обрабатываем первый JOIN: если у него есть Where — используем его как WHERE
+        if (!string.IsNullOrEmpty(firstJoin.Where))
+            whereClause = ResolveCondition(firstJoin.Where);
+
+        // Остальные JOIN'ы (начиная со второго)
         for (int i = 1; i < config.Joins.Count; i++)
         {
             var join = config.Joins[i];
@@ -142,14 +150,23 @@ public class RelationsLookup
             var onCondition = ResolveCondition(join.On);
             joinClauses.Add($"JOIN {joinTable} ON {onCondition}");
 
+            // Последний JOIN с Where переопределяет WHERE
             if (!string.IsNullOrEmpty(join.Where))
                 whereClause = ResolveCondition(join.Where);
         }
 
-        // WHERE из первого JOIN
-        var firstWhere = ResolveCondition(firstJoin.On).Replace("{id}", "@id");
+        // Если WHERE не задан ни в одном JOIN — используем условие из первого JOIN.On
+        // с заменой {id} на @id
         if (whereClause == null)
-            whereClause = firstWhere;
+        {
+            whereClause = ResolveCondition(firstJoin.On)
+                .Replace("{id}", "@id");
+        }
+        else
+        {
+            // Заменяем плейсхолдер {id} на @id в WHERE
+            whereClause = whereClause.Replace("{id}", "@id");
+        }
 
         var sql = $"SELECT {selectColumn} FROM {fromClause}";
         if (joinClauses.Count > 0)
@@ -181,7 +198,7 @@ public class RelationsLookup
     private string ResolveCondition(string condition)
     {
         // Заменяем table.column на schema.table.column
-        return System.Text.RegularExpressions.Regex.Replace(
+        return Regex.Replace(
             condition,
             @"\b(\w+)\.(\w+)\b",
             match =>

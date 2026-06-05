@@ -1,84 +1,71 @@
 PostgresCdcPlatform/
 │
 ├── README.md
-├── PostgresCdcPlatform.sln
+├── PostgresCdcPlatform.slnx
 │
 ├── src/
-│   ├── PrimeCdcRouter/
+│   ├── PrimeCdcRouter/              # Захват CDC из PostgreSQL → Kafka
 │   │   ├── PrimeCdcRouter.sln
 │   │   ├── PrimeCdcRouter.csproj
-│   │   ├── appsettings.yaml
+│   │   ├── appsettings.json
 │   │   ├── Config/
 │   │   ├── Mapping/
-│   │   ├── Relations/
-│   │   ├── WAL/
-│   │   ├── Kafka/
 │   │   ├── Serialization/
+│   │   ├── Services/
+│   │   │   ├── CdcRouterHostedService.cs
+│   │   │   ├── WAL/
+│   │   │   └── Kafka/
 │   │   └── Program.cs
 │   │
-│   ├── FlexCdcRouter/
-│   │   ├── FlexCdcRouter.sln
-│   │   ├── FlexCdcRouter.csproj
+│   ├── AggregateEventPublisher/     # Агрегация CDC → доменные события
+│   │   ├── AggregateEventPublisher.csproj
 │   │   ├── appsettings.yaml
+│   │   ├── Settings/appsettings.yaml (dev)
 │   │   ├── Config/
-│   │   ├── Mapping/
-│   │   ├── Relations/
-│   │   ├── WAL/
-│   │   ├── Kafka/
-│   │   ├── Serialization/
+│   │   ├── CdcConsumerService.cs    # Consumer Kafka + поиск contract_id
+│   │   ├── RelationsLookup.cs       # SQL JOIN'ы для поиска contract_id
+│   │   ├── EventPublisher.cs        # Публикация AggregateEvent
 │   │   └── Program.cs
 │   │
-│   ├── LegacyCdcRouter/
-│   │   ├── LegacyCdcRouter.sln
-│   │   ├── LegacyCdcRouter.csproj
-│   │   ├── appsettings.yaml
-│   │   ├── Config/
-│   │   ├── Mapping/
-│   │   ├── Relations/
-│   │   ├── WAL/
-│   │   ├── Kafka/
-│   │   ├── Serialization/
-│   │   └── Program.cs
-│   │
-│   ├── KafkaDbSinkRouter/
-│   │   ├── KafkaDbSinkRouter.sln
+│   ├── KafkaDbSinkRouter/           # Kafka → MSSQL (sink)
 │   │   ├── KafkaDbSinkRouter.csproj
-│   │   ├── appsettings.yaml
-│   │   ├── Consumers/
+│   │   ├── appsettings.json
+│   │   ├── Config/
+│   │   ├── CdcConsumerService.cs
 │   │   ├── Writers/
-│   │   ├── Mapping/
+│   │   ├── Repositories/
 │   │   └── Program.cs
 │   │
-│   └── Shared/
+│   └── Shared/                      # Общие модели
 │       ├── Shared.csproj
-│       ├── WAL/
-│       ├── Kafka/
-│       ├── Serialization/
-│       ├── Mapping/
-│       ├── Relations/
-│       └── Infrastructure/
+│       └── CdcMessage.cs
 │
 ├── docs/
 │   ├── architecture/
-│   │   ├── cdc-overview.md
-│   │   ├── cross-aggregate-reactions.md
-│   │   ├── drm.md
-│   │   └── cdc-message-format.md
+│   │   ├── cdc-message-format.md
+│   │   ├── kafka-db-sink-router.md
+│   │   ├── relations-lookup.md
+│   │   └── aggregate-event-publisher.md
 │   │
 │   ├── domains/
-│   │   ├── prime.md
-│   │   ├── flex.md
-│   │   └── legacy.md
+│   │   └── product-domain-tables.md
 │   │
-│   ├── product-domain-tables.md
+│   ├── testing/
+│   │   ├── e2e-tests.md
+│   │   └── integration-tests.md
+│   │
+│   ├── operations/
+│   │   └── prime-db-commands.md
+│   │
 │   └── repository-structure.md
 │
-└── tests/
-    ├── PrimeCdcRouter.Tests/          # 26 unit тестов
-    ├── AggregateEventPublisher.Tests/ # 12 unit тестов
-    ├── KafkaDbSinkRouter.Tests/       # 11 unit тестов
-    └── IntegrationTests/              # 6 integration тестов
+├── tests/
+│   ├── PrimeCdcRouter.Tests/          # 26 unit тестов
+│   ├── AggregateEventPublisher.Tests/ # 19 unit тестов
+│   ├── KafkaDbSinkRouter.Tests/       # 11 unit тестов
+│   └── IntegrationTests/              # 6 integration тестов
 │
-├── docs/
-│   ├── testing/
-│   │   └── integration-tests.md     # Документация по тестам
+├── db/                                # Docker-скрипты инициализации БД
+├── scripts/                           # Вспомогательные скрипты
+├── plans/                             # Планы разработки
+└── docker-compose.yml

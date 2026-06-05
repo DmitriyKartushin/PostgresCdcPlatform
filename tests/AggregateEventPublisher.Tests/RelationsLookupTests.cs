@@ -1,4 +1,3 @@
-using AggregateEventPublisher;
 
 namespace AggregateEventPublisher.Tests;
 
@@ -11,7 +10,7 @@ public class RelationsLookupTests
         var relations = new Dictionary<string, RelationEntry>();
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var currentRow = new Dictionary<string, object?> { { "payment_id", 123 } };
 
@@ -40,7 +39,7 @@ public class RelationsLookupTests
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var currentRow = new Dictionary<string, object?> { { "other_column", 123 } }; // payment_id отсутствует
 
@@ -69,12 +68,12 @@ public class RelationsLookupTests
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "contracts", relations["contracts"], 456 })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "contracts", relations["contracts"] })!;
 
         // Assert
         Assert.Contains("SELECT", sql.ToUpperInvariant());
@@ -109,12 +108,12 @@ public class RelationsLookupTests
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"], 789 })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
 
         // Assert
         Assert.Contains("SELECT", sql.ToUpperInvariant());
@@ -153,12 +152,12 @@ public class RelationsLookupTests
         };
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"], 789 })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
 
         // Assert
         Assert.Contains("SELECT", sql.ToUpperInvariant());
@@ -171,13 +170,138 @@ public class RelationsLookupTests
     }
 
     [Fact]
+    public void BuildSql_WithWhereClause_ShouldReplaceIdPlaceholder()
+    {
+        // Arrange
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "payments",
+                new RelationEntry
+                {
+                    PkColumn = "payment_id",
+                    ContractIdColumn = "contract_id",
+                    Joins = new List<RelationJoin>
+                    {
+                        new RelationJoin
+                        {
+                            Table = "operations",
+                            Alias = "o",
+                            On = "o.operation_id = payments.operation_id",
+                            Where = "payments.payment_id = {id}"
+                        }
+                    }
+                }
+            }
+        };
+        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+        var logger = TestLogger.Instance;
+
+        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        // Act
+        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
+
+        // Assert
+        Assert.Contains("@id", sql);
+        Assert.DoesNotContain("{id}", sql);
+        Assert.Contains("payments.payment_id = @id", sql.ToLowerInvariant());
+    }
+
+    [Fact]
+    public void BuildSql_WithWhereClauseInLastJoin_ShouldUseIt()
+    {
+        // Arrange — конфигурация как для payment_statuses
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "payment_statuses",
+                new RelationEntry
+                {
+                    PkColumn = "status_id",
+                    ContractIdColumn = "contract_id",
+                    Joins = new List<RelationJoin>
+                    {
+                        new RelationJoin
+                        {
+                            Table = "payments",
+                            Alias = "p",
+                            On = "p.payment_id = payment_statuses.payment_id"
+                        },
+                        new RelationJoin
+                        {
+                            Table = "operations",
+                            Alias = "o",
+                            On = "o.operation_id = p.operation_id",
+                            Where = "payment_statuses.status_id = {id}"
+                        }
+                    }
+                }
+            }
+        };
+        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+        var logger = TestLogger.Instance;
+
+        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        // Act
+        var sql = (string)method!.Invoke(lookup, new object[] { "payment_statuses", relations["payment_statuses"] })!;
+
+        // Assert
+        Assert.Contains("@id", sql);
+        Assert.DoesNotContain("{id}", sql);
+        Assert.Contains("payment_statuses.status_id = @id", sql.ToLowerInvariant());
+        Assert.Contains("JOIN", sql.ToUpperInvariant());
+    }
+
+    [Fact]
+    public void BuildSql_WithoutWhereClause_ShouldUseOnConditionAsWhere()
+    {
+        // Arrange — конфигурация как для contract_statuses
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "contract_statuses",
+                new RelationEntry
+                {
+                    PkColumn = "status_id",
+                    ContractIdColumn = "contract_id",
+                    Joins = new List<RelationJoin>
+                    {
+                        new RelationJoin
+                        {
+                            Table = "contract_statuses",
+                            On = "contract_statuses.status_id = {id}"
+                        }
+                    }
+                }
+            }
+        };
+        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+        var logger = TestLogger.Instance;
+
+        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        // Act
+        var sql = (string)method!.Invoke(lookup, new object[] { "contract_statuses", relations["contract_statuses"] })!;
+
+        // Assert
+        Assert.Contains("@id", sql);
+        Assert.DoesNotContain("{id}", sql);
+        Assert.Contains("contract_statuses.status_id = @id", sql.ToLowerInvariant());
+    }
+
+    [Fact]
     public void ResolveColumnName_WithSchema_ShouldReturnQualified()
     {
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
@@ -198,7 +322,7 @@ public class RelationsLookupTests
         var relations = new Dictionary<string, RelationEntry>();
         var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
         var logger = TestLogger.Instance;
-        
+
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
         var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
@@ -207,5 +331,57 @@ public class RelationsLookupTests
 
         // Assert - multi-char alias должен получить schema
         Assert.Equal("prime.cogs.contract_id", result);
+    }
+
+    [Fact]
+    public void BuildSql_GeneratedSql_ShouldBeValidSyntax()
+    {
+        // Arrange — полная конфигурация как в appsettings.yaml для beneficiaries
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "beneficiaries",
+                new RelationEntry
+                {
+                    PkColumn = "beneficiary_id",
+                    ContractIdColumn = "contract_id",
+                    Joins = new List<RelationJoin>
+                    {
+                        new RelationJoin
+                        {
+                            Table = "participants",
+                            Alias = "p",
+                            On = "p.participant_id = beneficiaries.participant_id"
+                        },
+                        new RelationJoin
+                        {
+                            Table = "contracts",
+                            Alias = "c",
+                            On = "c.participant_id = p.participant_id",
+                            Where = "beneficiaries.beneficiary_id = {id}"
+                        }
+                    }
+                }
+            }
+        };
+        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+        var logger = TestLogger.Instance;
+
+        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        // Act
+        var sql = (string)method!.Invoke(lookup, new object[] { "beneficiaries", relations["beneficiaries"] })!;
+
+        // Assert
+        // Ожидаемый SQL:
+        // SELECT prime.contract_id FROM prime.participants AS p
+        // JOIN prime.contracts AS c ON c.participant_id = p.participant_id
+        // WHERE prime.beneficiaries.beneficiary_id = @id
+        // (beneficiaries > 2 символов, поэтому ResolveCondition добавляет schema)
+        Assert.StartsWith("SELECT", sql);
+        Assert.Contains("FROM prime.participants AS p", sql);
+        Assert.Contains("JOIN prime.contracts AS c ON c.participant_id = p.participant_id", sql);
+        Assert.Contains("WHERE prime.beneficiaries.beneficiary_id = @id", sql);
     }
 }

@@ -185,49 +185,72 @@ WHERE beneficiaries.beneficiary_id = @id
 │  Kafka      │────▶│  CdcConsumer     │────▶│  RelationsLookup│
 │  prime.cdc  │     │  Service         │     │  (SQL + JOIN)   │
 └─────────────┘     └──────────────────┘     └─────────────────┘
-                                                    │
-                                                    ▼
-                                             ┌─────────────────┐
-                                             │  PostgreSQL     │
-                                             │  prime_db       │
-                                             └─────────────────┘
-                                                    │
-                                                    ▼
-                                             ┌─────────────────┐
-                                             │  EventPublisher │
-                                             │  → contract.events
-                                             └─────────────────┘
+                                                     │
+                                                     ▼
+                                              ┌─────────────────┐
+                                              │  PostgreSQL     │
+                                              │  prime_db       │
+                                              └─────────────────┘
+                                                     │
+                                                     ▼
+                                              ┌─────────────────┐
+                                              │  EventPublisher │
+                                              │  → contract.events
+                                              └─────────────────┘
 ```
+В
+## Параметризация SQL
+
+SQL-запросы используют **параметризованные команды** Npgsql. Плейсхолдер `{id}` в YAML-конфигурации заменяется на именованный параметр `@id`:
+
+```yaml
+where: "payments.payment_id = {id}"  # → WHERE payments.payment_id = @id
+```
+
+Значение PK передаётся через `NpgsqlCommand.Parameters.AddWithValue("@id", pkValue)`, что предотвращает SQL-инъекции.
+
+## Логика BuildSql
+
+Метод `BuildSql` строит SQL-запрос по следующей логике:
+
+1. **Без JOIN'ов** — простой SELECT с WHERE по PK:
+   ```sql
+   SELECT prime.contract_id FROM prime.contracts WHERE prime.contracts.contract_id = @id
+   ```
+
+2. **С одним JOIN** — первый JOIN используется как FROM-таблица:
+   - Если у JOIN есть `Where` — он используется как условие WHERE
+   - Если `Where` нет — WHERE формируется из `On` с заменой `{id}` → `@id`
+   ```sql
+   SELECT prime.contract_id FROM prime.operations AS o
+   WHERE prime.payments.payment_id = @id
+   ```
+
+3. **С несколькими JOIN'ами** — первый JOIN как FROM, остальные как JOIN-секции:
+   - WHERE берётся из последнего JOIN, у которого есть `Where`
+   - Если ни у одного JOIN нет `Where` — WHERE из `On` первого JOIN
+   ```sql
+   SELECT prime.contract_id FROM prime.participants AS p
+   JOIN prime.contracts AS c ON c.participant_id = p.participant_id
+   WHERE prime.beneficiaries.beneficiary_id = @id
+   ```
+
+## Разрешение имён колонок
+
+Метод `ResolveCondition` автоматически добавляет schema к именам таблиц в условиях:
+
+- `payments.payment_id` → `prime.payments.payment_id` (таблица > 2 символов)
+- `o.contract_id` → `o.contract_id` (alias ≤ 2 символов — не добавляем schema)
+- `{id}` → `{id}` (плейсхолдер не трогаем)
 
 ## Код
 
 ### RelationsLookup.cs
 
-```csharp
-public class RelationsLookup
-{
-    public async Task<object?> FindContractIdAsync(
-        string entity,
-        Dictionary<string, object?> currentRow,
-        CancellationToken cancellationToken = default)
-    {
-        // 1. Найти конфигурацию для таблицы
-        // 2. Извлечь PK значение
-        // 3. Построить SQL с JOIN'ами
-        // 4. Выполнить запрос
-        // 5. Вернуть contract_id
-    }
-}
-```
+[`RelationsLookup.cs`](src/AggregateEventPublisher/RelationsLookup.cs) — полный исходный код сервиса.
 
-### Построение SQL
-
-```csharp
-private string BuildSql(string entity, RelationEntry config, object pkValue)
-{
-    // SELECT {contract_id_column}
-    // FROM {schema}.{first_join.table}
-    // JOIN {schema}.{join.table} ON {join.on}
-    // WHERE {join.where}
-}
-```
+Ключевые методы:
+- `FindContractIdAsync` — точка входа, `virtual` для тестирования
+- `BuildSql` — построение SQL из конфигурации
+- `ResolveColumnName` — разрешение имени колонки со schema
+- `ResolveCondition` — разрешение условия ON/WHERE со schema

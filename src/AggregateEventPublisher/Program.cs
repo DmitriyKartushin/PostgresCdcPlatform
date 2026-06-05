@@ -17,6 +17,12 @@ try
 
     // Load YAML settings
     var yamlPath = Path.Combine(AppContext.BaseDirectory, "appsettings.yaml");
+    if (!File.Exists(yamlPath))
+    {
+        Log.Fatal("Configuration file not found: {Path}", yamlPath);
+        return;
+    }
+
     var yamlContent = File.ReadAllText(yamlPath);
 
     var deserializer = new DeserializerBuilder()
@@ -26,17 +32,37 @@ try
     var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent);
 
     // Extract settings
-    var connectionString = yamlRoot["connection_string"]?.ToString() ?? string.Empty;
-    var schema = yamlRoot["schema"]?.ToString() ?? "public";
+    if (!yamlRoot.TryGetValue("connection_string", out var connStrObj) || connStrObj == null)
+    {
+        Log.Fatal("connection_string is missing in appsettings.yaml");
+        return;
+    }
+    var connectionString = connStrObj.ToString()!;
+
+    var schema = yamlRoot.GetValueOrDefault("schema")?.ToString() ?? "public";
 
     var serializer = new SerializerBuilder()
         .Build();
-    var kafkaYaml = serializer.Serialize(yamlRoot["kafka"]);
-    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(kafkaYaml);
+
+    // Load Kafka settings
+    if (!yamlRoot.TryGetValue("kafka", out var kafkaObj) || kafkaObj == null)
+    {
+        Log.Fatal("kafka section is missing in appsettings.yaml");
+        return;
+    }
+    var kafkaYaml = serializer.Serialize(kafkaObj);
+    var kafkaSettings = deserializer.Deserialize<KafkaSettings>(kafkaYaml)
+        ?? throw new InvalidOperationException("Failed to deserialize Kafka settings");
 
     // Load relations
-    var relationsYaml = serializer.Serialize(yamlRoot["relations"]);
-    var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(relationsYaml);
+    if (!yamlRoot.TryGetValue("relations", out var relationsObj) || relationsObj == null)
+    {
+        Log.Fatal("relations section is missing in appsettings.yaml");
+        return;
+    }
+    var relationsYaml = serializer.Serialize(relationsObj);
+    var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(relationsYaml)
+        ?? new Dictionary<string, RelationEntry>();
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);

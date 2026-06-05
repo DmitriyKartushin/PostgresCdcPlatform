@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Confluent.Kafka;
-using Serilog;
 
 namespace AggregateEventPublisher;
 
@@ -36,7 +35,7 @@ public class EventPublisher : IDisposable
 
     public async Task PublishAsync(AggregateEvent aggregateEvent, CancellationToken cancellationToken = default)
     {
-        var key = aggregateEvent.AggregateId.ToString();
+        var key = aggregateEvent.AggregateId?.ToString() ?? string.Empty;
         var value = JsonSerializer.Serialize(aggregateEvent);
 
         var message = new Message<string, string>
