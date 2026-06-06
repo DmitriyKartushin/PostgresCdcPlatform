@@ -10,9 +10,6 @@ relations:
   accounts:
     contract_id_column: "contract_id"
     pk_column: "account_id"
-    joins:
-      - table: "accounts"
-        on: "accounts.account_id = {id}"
 
   payments:
     contract_id_column: "contract_id"

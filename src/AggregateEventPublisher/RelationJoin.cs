@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Npgsql;
 using YamlDotNet.Serialization;
 
@@ -146,33 +145,22 @@ public class RelationsLookup : IRelationsLookup
         // Определяем SELECT колонку
         var selectColumn = ResolveColumnName(config.TargetColumn);
 
+        // FROM всегда — schema.entity (таблица, где произошло изменение)
+        var fromClause = $"{_schema}.{entity}";
+
         // Если нет JOIN'ов — простой запрос
         if (config.Joins.Count == 0)
         {
-            // WHERE условие: используем entity.column без schema,
-            // т.к. FROM уже содержит schema.entity
             var whereColumn = $"{entity}.{config.PkColumn}";
-            return $"SELECT {selectColumn} FROM {_schema}.{entity} WHERE {whereColumn} = @id";
+            return $"SELECT {selectColumn} FROM {fromClause} WHERE {whereColumn} = @id";
         }
 
-        // Строим FROM + JOIN'ы
-        // Первый JOIN — это FROM-таблица (целевая таблица, где лежит contract_id)
-        var firstJoin = config.Joins[0];
-        var fromClause = $"{_schema}.{firstJoin.Table}";
-        if (!string.IsNullOrEmpty(firstJoin.Alias))
-            fromClause += $" AS {firstJoin.Alias}";
-
+        // Строим JOIN'ы
         var joinClauses = new List<string>();
         string? whereClause = null;
 
-        // Обрабатываем первый JOIN: если у него есть Where — используем его как WHERE
-        if (!string.IsNullOrEmpty(firstJoin.Where))
-            whereClause = ResolveCondition(firstJoin.Where);
-
-        // Остальные JOIN'ы (начиная со второго)
-        for (int i = 1; i < config.Joins.Count; i++)
+        foreach (var join in config.Joins)
         {
-            var join = config.Joins[i];
             var joinTable = $"{_schema}.{join.Table}";
             if (!string.IsNullOrEmpty(join.Alias))
                 joinTable += $" AS {join.Alias}";
@@ -180,7 +168,7 @@ public class RelationsLookup : IRelationsLookup
             var onCondition = ResolveCondition(join.On);
             joinClauses.Add($"JOIN {joinTable} ON {onCondition}");
 
-            // Последний JOIN с Where переопределяет WHERE
+            // Если у JOIN есть Where — используем его как WHERE
             if (!string.IsNullOrEmpty(join.Where))
                 whereClause = ResolveCondition(join.Where);
         }
@@ -189,7 +177,7 @@ public class RelationsLookup : IRelationsLookup
         // с заменой {id} на @id
         if (whereClause == null)
         {
-            whereClause = ResolveCondition(firstJoin.On)
+            whereClause = ResolveCondition(config.Joins[0].On)
                 .Replace("{id}", "@id");
         }
         else
@@ -227,18 +215,9 @@ public class RelationsLookup : IRelationsLookup
     /// </summary>
     private string ResolveCondition(string condition)
     {
-        // Заменяем table.column на schema.table.column
-        return Regex.Replace(
-            condition,
-            @"\b(\w+)\.(\w+)\b",
-            match =>
-            {
-                var table = match.Groups[1].Value;
-                var column = match.Groups[2].Value;
-                // Не добавляем schema к alias
-                if (table.Length <= 2 || table == "{id}")
-                    return match.Value;
-                return $"{_schema}.{table}.{column}";
-            });
+        // Условия в JOIN'ах уже содержат корректные имена с алисами (a.account_id = payments.account_id).
+        // Единственное, что нужно — заменить плейсхолдер {id} на @id.
+        // Schema не добавляем, т.к. таблицы в JOIN уже указаны с schema в BuildSql.
+        return condition.Replace("{id}", "@id");
     }
 }

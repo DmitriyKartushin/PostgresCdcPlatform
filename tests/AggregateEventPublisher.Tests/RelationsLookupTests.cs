@@ -83,23 +83,25 @@ public class RelationsLookupTests
     }
 
     [Fact]
-    public void BuildSql_WithSingleJoin_ShouldUseFirstJoinAsFrom()
+    public void BuildSql_WithSingleJoin_ShouldUseEntityAsFrom()
     {
-        // Arrange — accounts: один JOIN для поиска contract_id
+        // Arrange — payments: один JOIN для поиска contract_id через accounts
         var relations = new Dictionary<string, RelationEntry>
         {
             {
-                "accounts",
+                "payments",
                 new RelationEntry
                 {
-                    PkColumn = "account_id",
+                    PkColumn = "payment_id",
                     TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
                         {
                             Table = "accounts",
-                            On = "accounts.account_id = {id}"
+                            Alias = "a",
+                            On = "a.account_id = payments.account_id",
+                            Where = "payments.payment_id = {id}"
                         }
                     }
                 }
@@ -112,13 +114,15 @@ public class RelationsLookupTests
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "accounts", relations["accounts"] })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
 
         // Assert
-        Assert.Contains("SELECT", sql.ToUpperInvariant());
-        Assert.Contains("WHERE", sql.ToUpperInvariant());
-        // При одном JOIN он используется как FROM таблица
-        Assert.Contains("accounts", sql.ToLowerInvariant());
+        // FROM всегда = schema.entity (payments)
+        Assert.Contains("FROM prime.payments", sql);
+        // JOIN добавляется отдельно
+        Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
+        // WHERE из Where-условия
+        Assert.Contains("payments.payment_id = @id", sql);
     }
 
     [Fact]
@@ -158,6 +162,11 @@ public class RelationsLookupTests
         // Assert
         Assert.Contains("@id", sql);
         Assert.DoesNotContain("{id}", sql);
+        // FROM = schema.entity (payments)
+        Assert.Contains("FROM prime.payments", sql);
+        // JOIN = accounts с алиасом
+        Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
+        // WHERE из Where-условия
         Assert.Contains("payments.payment_id = @id", sql.ToLowerInvariant());
     }
 
@@ -274,11 +283,13 @@ public class RelationsLookupTests
 
         // Assert
         // Ожидаемый SQL:
-        // SELECT prime.contract_id FROM prime.accounts AS a
-        // WHERE prime.payments.payment_id = @id
+        // SELECT prime.contract_id FROM prime.payments
+        // JOIN prime.accounts AS a ON a.account_id = payments.account_id
+        // WHERE payments.payment_id = @id
         Assert.StartsWith("SELECT", sql);
-        Assert.Contains("FROM prime.accounts AS a", sql);
-        Assert.Contains("WHERE prime.payments.payment_id = @id", sql);
+        Assert.Contains("FROM prime.payments", sql);
+        Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
+        Assert.Contains("WHERE payments.payment_id = @id", sql);
     }
 
     [Fact]
