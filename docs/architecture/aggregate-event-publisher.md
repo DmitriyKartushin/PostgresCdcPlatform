@@ -4,7 +4,7 @@
 
 **AggregateEventPublisher** — сервис-потребитель CDC-событий, который преобразует низкоуровневые изменения строк из Kafka в **доменные события агрегатов** и публикует их в выходной топик `contract.events`.
 
-CDC-пайплайн (`PrimeCdcRouter`) публикует изменения на уровне строк таблиц. Внешним системам неинтересно знать, что изменилась строка в `payment_statuses` — им нужно знать, что **по контракту №123 изменился статус платежа**. `AggregateEventPublisher` решает эту проблему, находя `contract_id` для каждого изменения через SQL JOIN'ы.
+CDC-пайплайн (`PrimeCdcRouter`) публикует изменения на уровне строк таблиц. Внешним системам неинтересно знать, что изменилась строка в `payments` — им нужно знать, что **по контракту №123 поступил платёж**. `AggregateEventPublisher` решает эту проблему, находя `contract_id` для каждого изменения через SQL JOIN'ы.
 
 ## Архитектура
 
@@ -32,14 +32,14 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 - Подписывается на Kafka-топик (например, `prime.cdc`) в группе `aggregate-event-publisher`
 - Получает каждое CDC-сообщение, десериализует в [`CdcMessage`](src/Shared/CdcMessage.cs)
 - Извлекает текущую строку (`After` либо `Before`)
-- Вызывает [`RelationsLookup.FindContractIdAsync()`](src/AggregateEventPublisher/RelationsLookup.cs:70) для поиска `contract_id`
+- Вызывает [`RelationsLookup.LookupIdAsync()`](src/AggregateEventPublisher/RelationJoin.cs:73) для поиска `contract_id`
 - Если `contract_id` найден — формирует [`AggregateEvent`](src/AggregateEventPublisher/EventPublisher.cs:72) и публикует через `EventPublisher`
 
 **Важно:** Если в сообщении нет ни `After`, ни `Before` (например, DELETE без данных), обработка пропускается с лог-сообщением.
 
 ### 2. RelationsLookup
 
-[`RelationsLookup.cs`](src/AggregateEventPublisher/RelationsLookup.cs) — сервис для поиска `contract_id` через SQL-запросы с JOIN'ами.
+[`RelationsLookup.cs`](src/AggregateEventPublisher/RelationJoin.cs) — сервис для поиска `contract_id` через SQL-запросы с JOIN'ами.
 
 **Конфигурация** задаётся в YAML (секция `relations`):
 
@@ -49,30 +49,28 @@ relations:
     contract_id_column: "contract_id"
     pk_column: "payment_id"
     joins:
-      - table: "operations"
-        alias: "o"
-        on: "o.operation_id = payments.operation_id"
+      - table: "accounts"
+        alias: "a"
+        on: "a.account_id = payments.account_id"
         where: "payments.payment_id = {id}"
 ```
 
 **Как работает `BuildSql`:**
 
-1. **Без JOIN'ов** — простой SELECT с WHERE по PK:
+1. **Без JOIN'ов** — простой SELECT с WHERE по PK (для `contracts`):
    ```sql
    SELECT prime.contract_id FROM prime.contracts WHERE prime.contracts.contract_id = @id
    ```
 
-2. **С одним JOIN** — первый JOIN используется как FROM, WHERE берётся из `Where` (если есть) или из `On` с заменой `{id}` на `@id`:
+2. **С одним JOIN** — первый JOIN используется как FROM, WHERE берётся из `Where` с заменой `{id}` на `@id` (для `accounts`):
    ```sql
-   SELECT prime.contract_id FROM prime.operations AS o
-   WHERE prime.payments.payment_id = @id
+   SELECT prime.contract_id FROM prime.accounts WHERE prime.accounts.account_id = @id
    ```
 
-3. **С несколькими JOIN'ами** — первый JOIN как FROM, остальные как JOIN, WHERE из последнего JOIN с `Where`:
+3. **С JOIN и WHERE** — для `payments` поиск через `accounts`:
    ```sql
-   SELECT prime.contract_id FROM prime.participants AS p
-   JOIN prime.contracts AS c ON c.participant_id = p.participant_id
-   WHERE prime.beneficiaries.beneficiary_id = @id
+   SELECT prime.contract_id FROM prime.accounts AS a
+   WHERE prime.payments.payment_id = @id
    ```
 
 **Параметризация:** SQL-запрос использует параметр `@id` (NpgsqlParameter), что предотвращает SQL-инъекции.
@@ -112,24 +110,31 @@ public class AggregateEvent
 [`appsettings.yaml`](src/AggregateEventPublisher/appsettings.yaml):
 
 ```yaml
-connection_string: "Host=prime-db;Port=5432;Database=prime_db;Username=prime_user;Password=prime_pass"
-schema: "prime"
-
-kafka:
-  bootstrap_servers: "kafka:9092"
-  group_id: "aggregate-event-publisher"
-  topics:
-    - "prime.cdc"
-  output_topic: "contract.events"
+aggregate:
+  type: "contract"
+  id_column: "contract_id"
 
 relations:
   contracts:
     contract_id_column: "contract_id"
     pk_column: "contract_id"
-  # ... остальные таблицы
-```
 
-Для локальной разработки используется [`Settings/appsettings.yaml`](src/AggregateEventPublisher/Settings/appsettings.yaml) с `localhost`.
+  accounts:
+    contract_id_column: "contract_id"
+    pk_column: "account_id"
+    joins:
+      - table: "accounts"
+        on: "accounts.account_id = {id}"
+
+  payments:
+    contract_id_column: "contract_id"
+    pk_column: "payment_id"
+    joins:
+      - table: "accounts"
+        alias: "a"
+        on: "a.account_id = payments.account_id"
+        where: "payments.payment_id = {id}"
+```
 
 ## Развёртывание
 
@@ -143,13 +148,13 @@ relations:
 
 ## Тестирование
 
-Проект содержит 19 unit-тестов:
+Проект содержит unit-тесты:
 
 | Файл | Тесты | Описание |
 |------|-------|----------|
-| [`RelationsLookupTests.cs`](tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | 11 | Построение SQL, разрешение колонок, обработка ошибок |
-| [`EventPublisherTests.cs`](tests/AggregateEventPublisher.Tests/EventPublisherTests.cs) | 4 | Сериализация AggregateEvent, Dispose |
-| [`CdcConsumerServiceTests.cs`](tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | 4 | Обработка сообщений, null-кейсы, неизвестные entity |
+| [`RelationsLookupTests.cs`](tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | Построение SQL, разрешение колонок, обработка ошибок |
+| [`EventPublisherTests.cs`](tests/AggregateEventPublisher.Tests/EventPublisherTests.cs) | Сериализация AggregateEvent, Dispose |
+| [`CdcConsumerServiceTests.cs`](tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | Обработка сообщений, null-кейсы, неизвестные entity |
 
 ## Поток данных (sequence diagram)
 
@@ -166,8 +171,19 @@ sequenceDiagram
     WAL->>KafkaCDC: Публикация CdcMessage
     KafkaCDC->>AEP: Consume CdcMessage
     AEP->>AEP: Десериализация
-    AEP->>PG: SQL JOIN → поиск contract_id
+    AEP->>PG: SQL JOIN → поиск contract_id через accounts
     PG-->>AEP: contract_id = 987
     AEP->>AEP: Формирование AggregateEvent
     AEP->>KafkaEV: Публикация в contract.events
     KafkaEV->>Consumer: Доменное событие
+```
+
+## Схема данных
+
+```
+contracts (1) ──→ accounts (N) ──→ payments (N)
+```
+
+- `contracts` — contract_id есть напрямую в данных
+- `accounts` — contract_id есть напрямую в данных (accounts.contract_id)
+- `payments` — contract_id находится через SQL: `SELECT a.contract_id FROM prime.accounts a WHERE a.account_id = @account_id`

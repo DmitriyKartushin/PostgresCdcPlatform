@@ -154,12 +154,12 @@ public class IntegrationWriterTests
             Product = "flex",
             Entity = "payments",
             Op = "INSERT",
-            Key = new Dictionary<string, object> 
-            { 
+            Key = new Dictionary<string, object>
+            {
                 { "payment_id", 456 },
-                { "operation_id", 789 }
+                { "account_id", 789 }
             },
-            After = new Dictionary<string, object?> { { "payment_id", 456 }, { "operation_id", 789 }, { "amount", 100.0 } }
+            After = new Dictionary<string, object?> { { "payment_id", 456 }, { "account_id", 789 }, { "amount", 100.0 } }
         };
 
         // Act
@@ -170,9 +170,9 @@ public class IntegrationWriterTests
             "flex",
             "payments",
             It.IsAny<Dictionary<string, object?>>(),
-            It.Is<Dictionary<string, object>>(k => 
+            It.Is<Dictionary<string, object>>(k =>
                 k["payment_id"]!.ToString() == "456" &&
-                k["operation_id"]!.ToString() == "789"),
+                k["account_id"]!.ToString() == "789"),
             It.IsAny<Dictionary<string, string>?>(),
             It.IsAny<CancellationToken>()),
             Times.Once);

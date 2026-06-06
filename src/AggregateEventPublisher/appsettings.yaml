@@ -7,34 +7,6 @@ relations:
     contract_id_column: "contract_id"
     pk_column: "contract_id"
 
-  contract_statuses:
-    contract_id_column: "contract_id"
-    pk_column: "status_id"
-    joins:
-      - table: "contract_statuses"
-        on: "contract_statuses.status_id = {id}"
-
-  participants:
-    contract_id_column: "contract_id"
-    pk_column: "participant_id"
-    joins:
-      - table: "contracts"
-        alias: "c"
-        on: "c.participant_id = participants.participant_id"
-        where: "participants.participant_id = {id}"
-
-  beneficiaries:
-    contract_id_column: "contract_id"
-    pk_column: "beneficiary_id"
-    joins:
-      - table: "participants"
-        alias: "p"
-        on: "p.participant_id = beneficiaries.participant_id"
-      - table: "contracts"
-        alias: "c"
-        on: "c.participant_id = p.participant_id"
-        where: "beneficiaries.beneficiary_id = {id}"
-
   accounts:
     contract_id_column: "contract_id"
     pk_column: "account_id"
@@ -42,64 +14,11 @@ relations:
       - table: "accounts"
         on: "accounts.account_id = {id}"
 
-  account_balances:
-    contract_id_column: "contract_id"
-    pk_column: "balance_id"
-    joins:
-      - table: "accounts"
-        alias: "a"
-        on: "a.account_id = account_balances.account_id"
-        where: "account_balances.balance_id = {id}"
-
-  operations:
-    contract_id_column: "contract_id"
-    pk_column: "operation_id"
-    joins:
-      - table: "operations"
-        on: "operations.operation_id = {id}"
-
-  operation_items:
-    contract_id_column: "contract_id"
-    pk_column: "item_id"
-    joins:
-      - table: "operations"
-        alias: "o"
-        on: "o.operation_id = operation_items.operation_id"
-        where: "operation_items.item_id = {id}"
-
   payments:
     contract_id_column: "contract_id"
     pk_column: "payment_id"
     joins:
-      - table: "operations"
-        alias: "o"
-        on: "o.operation_id = payments.operation_id"
+      - table: "accounts"
+        alias: "a"
+        on: "a.account_id = payments.account_id"
         where: "payments.payment_id = {id}"
-
-  payment_statuses:
-    contract_id_column: "contract_id"
-    pk_column: "status_id"
-    joins:
-      - table: "payments"
-        alias: "p"
-        on: "p.payment_id = payment_statuses.payment_id"
-      - table: "operations"
-        alias: "o"
-        on: "o.operation_id = p.operation_id"
-        where: "payment_statuses.status_id = {id}"
-
-  requests:
-    contract_id_column: "contract_id"
-    pk_column: "request_id"
-    joins:
-      - table: "requests"
-        on: "requests.request_id = {id}"
-
-  request_statuses:
-    contract_id_column: "contract_id"
-    pk_column: "status_id"
-    joins:
-      - table: "requests"
-        alias: "r"
-        on: "r.request_id = request_statuses.request_id"
-        where: "request_statuses.status_id = {id}"

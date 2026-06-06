@@ -41,13 +41,6 @@ public class WalReaderParsingTests
                             {
                                 Key = new List<string> { "account_id" }
                             }
-                        },
-                        {
-                            "participants",
-                            new TableMapping
-                            {
-                                Key = new List<string> { "participant_id" }
-                            }
                         }
                     }
                 }
@@ -330,8 +323,8 @@ public class WalReaderParsingTests
             ""product"": ""prime"",
             ""entity"": ""payments"",
             ""op"": ""INSERT"",
-            ""key"": {""payment_id"": 123, ""operation_id"": 456},
-            ""after"": {""payment_id"": 123, ""operation_id"": 456, ""amount"": 500.75},
+            ""key"": {""payment_id"": 123, ""account_id"": 456},
+            ""after"": {""payment_id"": 123, ""account_id"": 456, ""amount"": 500.75},
             ""ts_ms"": 1715012345678
         }";
 
@@ -341,7 +334,7 @@ public class WalReaderParsingTests
         // Assert
         Assert.Equal(2, message.Key.Count);
         Assert.Equal("123", message.Key["payment_id"].ToString());
-        Assert.Equal("456", message.Key["operation_id"].ToString());
+        Assert.Equal("456", message.Key["account_id"].ToString());
     }
 
     [Fact]

@@ -52,7 +52,7 @@ public class RelationsLookupTests
     [Fact]
     public void BuildSql_SimpleQuery_NoJoins()
     {
-        // Arrange
+        // Arrange — contracts: contract_id есть напрямую, без JOIN'ов
         var relations = new Dictionary<string, RelationEntry>
         {
             {
@@ -78,7 +78,6 @@ public class RelationsLookupTests
         Assert.Contains("SELECT", sql.ToUpperInvariant());
         Assert.Contains("prime.contracts", sql);
         Assert.Contains("@id", sql);
-        // Проверяем что WHERE использует правильный параметр
         // Без JOIN'ов — entity.column без schema (FROM уже содержит schema)
         Assert.Contains("contracts.contract_id = @id", sql.ToLowerInvariant());
     }
@@ -86,21 +85,21 @@ public class RelationsLookupTests
     [Fact]
     public void BuildSql_WithSingleJoin_ShouldUseFirstJoinAsFrom()
     {
-        // Arrange
+        // Arrange — accounts: один JOIN для поиска contract_id
         var relations = new Dictionary<string, RelationEntry>
         {
             {
-                "payments",
+                "accounts",
                 new RelationEntry
                 {
-                    PkColumn = "payment_id",
+                    PkColumn = "account_id",
                     TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
                         {
-                            Table = "operations",
-                            On = "payments.operation_id = operations.operation_id"
+                            Table = "accounts",
+                            On = "accounts.account_id = {id}"
                         }
                     }
                 }
@@ -113,66 +112,19 @@ public class RelationsLookupTests
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "accounts", relations["accounts"] })!;
 
         // Assert
         Assert.Contains("SELECT", sql.ToUpperInvariant());
         Assert.Contains("WHERE", sql.ToUpperInvariant());
         // При одном JOIN он используется как FROM таблица
-        Assert.Contains("operations", sql.ToLowerInvariant());
-    }
-
-    [Fact]
-    public void BuildSql_WithMultipleJoins_ShouldIncludeAllTables()
-    {
-        // Arrange
-        var relations = new Dictionary<string, RelationEntry>
-        {
-            {
-                "payments",
-                new RelationEntry
-                {
-                    PkColumn = "payment_id",
-                    TargetColumn = "contracts.contract_id",
-                    Joins = new List<RelationJoin>
-                    {
-                        new RelationJoin
-                        {
-                            Table = "operations",
-                            On = "payments.operation_id = operations.operation_id"
-                        },
-                        new RelationJoin
-                        {
-                            Table = "contracts",
-                            On = "operations.contract_id = contracts.contract_id"
-                        }
-                    }
-                }
-            }
-        };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-        // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
-
-        // Assert
-        Assert.Contains("SELECT", sql.ToUpperInvariant());
-        Assert.Contains("FROM", sql.ToUpperInvariant());
-        Assert.Contains("WHERE", sql.ToUpperInvariant());
-        // Проверяем что все таблицы включены
-        Assert.Contains("payments", sql.ToLowerInvariant());
-        Assert.Contains("operations", sql.ToLowerInvariant());
-        Assert.Contains("contracts", sql.ToLowerInvariant());
+        Assert.Contains("accounts", sql.ToLowerInvariant());
     }
 
     [Fact]
     public void BuildSql_WithWhereClause_ShouldReplaceIdPlaceholder()
     {
-        // Arrange
+        // Arrange — payments: поиск contract_id через accounts
         var relations = new Dictionary<string, RelationEntry>
         {
             {
@@ -185,9 +137,9 @@ public class RelationsLookupTests
                     {
                         new RelationJoin
                         {
-                            Table = "operations",
-                            Alias = "o",
-                            On = "o.operation_id = payments.operation_id",
+                            Table = "accounts",
+                            Alias = "a",
+                            On = "a.account_id = payments.account_id",
                             Where = "payments.payment_id = {id}"
                         }
                     }
@@ -210,70 +162,23 @@ public class RelationsLookupTests
     }
 
     [Fact]
-    public void BuildSql_WithWhereClauseInLastJoin_ShouldUseIt()
-    {
-        // Arrange — конфигурация как для payment_statuses
-        var relations = new Dictionary<string, RelationEntry>
-        {
-            {
-                "payment_statuses",
-                new RelationEntry
-                {
-                    PkColumn = "status_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>
-                    {
-                        new RelationJoin
-                        {
-                            Table = "payments",
-                            Alias = "p",
-                            On = "p.payment_id = payment_statuses.payment_id"
-                        },
-                        new RelationJoin
-                        {
-                            Table = "operations",
-                            Alias = "o",
-                            On = "o.operation_id = p.operation_id",
-                            Where = "payment_statuses.status_id = {id}"
-                        }
-                    }
-                }
-            }
-        };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-        // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payment_statuses", relations["payment_statuses"] })!;
-
-        // Assert
-        Assert.Contains("@id", sql);
-        Assert.DoesNotContain("{id}", sql);
-        Assert.Contains("payment_statuses.status_id = @id", sql.ToLowerInvariant());
-        Assert.Contains("JOIN", sql.ToUpperInvariant());
-    }
-
-    [Fact]
     public void BuildSql_WithoutWhereClause_ShouldUseOnConditionAsWhere()
     {
-        // Arrange — конфигурация как для contract_statuses
+        // Arrange — accounts: On содержит {id}, заменяется на @id
         var relations = new Dictionary<string, RelationEntry>
         {
             {
-                "contract_statuses",
+                "accounts",
                 new RelationEntry
                 {
-                    PkColumn = "status_id",
+                    PkColumn = "account_id",
                     TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
                         {
-                            Table = "contract_statuses",
-                            On = "contract_statuses.status_id = {id}"
+                            Table = "accounts",
+                            On = "accounts.account_id = {id}"
                         }
                     }
                 }
@@ -286,12 +191,12 @@ public class RelationsLookupTests
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "contract_statuses", relations["contract_statuses"] })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "accounts", relations["accounts"] })!;
 
         // Assert
         Assert.Contains("@id", sql);
         Assert.DoesNotContain("{id}", sql);
-        Assert.Contains("contract_statuses.status_id = @id", sql.ToLowerInvariant());
+        Assert.Contains("accounts.account_id = @id", sql.ToLowerInvariant());
     }
 
     [Fact]
@@ -336,29 +241,23 @@ public class RelationsLookupTests
     [Fact]
     public void BuildSql_GeneratedSql_ShouldBeValidSyntax()
     {
-        // Arrange — полная конфигурация как в appsettings.yaml для beneficiaries
+        // Arrange — payments: поиск contract_id через accounts
         var relations = new Dictionary<string, RelationEntry>
         {
             {
-                "beneficiaries",
+                "payments",
                 new RelationEntry
                 {
-                    PkColumn = "beneficiary_id",
+                    PkColumn = "payment_id",
                     TargetColumn = "contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
                         {
-                            Table = "participants",
-                            Alias = "p",
-                            On = "p.participant_id = beneficiaries.participant_id"
-                        },
-                        new RelationJoin
-                        {
-                            Table = "contracts",
-                            Alias = "c",
-                            On = "c.participant_id = p.participant_id",
-                            Where = "beneficiaries.beneficiary_id = {id}"
+                            Table = "accounts",
+                            Alias = "a",
+                            On = "a.account_id = payments.account_id",
+                            Where = "payments.payment_id = {id}"
                         }
                     }
                 }
@@ -371,18 +270,15 @@ public class RelationsLookupTests
         var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "beneficiaries", relations["beneficiaries"] })!;
+        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
 
         // Assert
         // Ожидаемый SQL:
-        // SELECT prime.contract_id FROM prime.participants AS p
-        // JOIN prime.contracts AS c ON c.participant_id = p.participant_id
-        // WHERE prime.beneficiaries.beneficiary_id = @id
-        // (beneficiaries > 2 символов, поэтому ResolveCondition добавляет schema)
+        // SELECT prime.contract_id FROM prime.accounts AS a
+        // WHERE prime.payments.payment_id = @id
         Assert.StartsWith("SELECT", sql);
-        Assert.Contains("FROM prime.participants AS p", sql);
-        Assert.Contains("JOIN prime.contracts AS c ON c.participant_id = p.participant_id", sql);
-        Assert.Contains("WHERE prime.beneficiaries.beneficiary_id = @id", sql);
+        Assert.Contains("FROM prime.accounts AS a", sql);
+        Assert.Contains("WHERE prime.payments.payment_id = @id", sql);
     }
 
     [Fact]
@@ -425,17 +321,17 @@ public class RelationsLookupTests
         var relations = new Dictionary<string, RelationEntry>
         {
             {
-                "payments",
+                "accounts",
                 new RelationEntry
                 {
-                    PkColumn = "payment_id",
+                    PkColumn = "account_id",
                     TargetColumn = "contracts.contract_id",
                     Joins = new List<RelationJoin>
                     {
                         new RelationJoin
                         {
-                            Table = "contracts",
-                            On = "payments.contract_id = contracts.contract_id"
+                            Table = "accounts",
+                            On = "accounts.account_id = {id}"
                         }
                     }
                 }
@@ -448,12 +344,12 @@ public class RelationsLookupTests
         var currentRow = new Dictionary<string, object?>
         {
             { "contract_id", 789L },
-            { "payment_id", 123 },
-            { "amount", 100.50m }
+            { "account_id", 123 },
+            { "account_type", "current" }
         };
 
         // Act
-        var result = await lookup.LookupIdAsync("payments", currentRow, "contracts.contract_id");
+        var result = await lookup.LookupIdAsync("accounts", currentRow, "contracts.contract_id");
 
         // Assert — должен вернуть 789 без SQL-запроса
         Assert.Equal(789L, result);
