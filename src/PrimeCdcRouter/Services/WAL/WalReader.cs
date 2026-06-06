@@ -139,33 +139,71 @@ public sealed class WalReader : IAsyncDisposable
         await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
-    private Task HandleDelete(DeleteMessage msg, CancellationToken ct)
+    private async Task HandleDelete(DeleteMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
         {
             _logger.LogWarning("DELETE received for unknown relation {RelationId}", msg.Relation.RelationId);
-            return Task.CompletedTask;
+            return;
         }
 
         var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
-            return Task.CompletedTask;
+            return;
+
+        // Извлекаем ключ из сообщения об удалении.
+        // pgoutput может прислать:
+        //   - FullDeleteMessage — содержит OldRow (полная строка до удаления)
+        //   - KeyDeleteMessage  — содержит Key (только значения ключевых колонок)
+        //   - DeleteMessage     — базовый класс, без данных (если REPLICA IDENTITY = NOTHING)
+        Dictionary<string, object?> key;
+        Dictionary<string, object?>? before;
+        Dictionary<string, string>? columnTypes;
+
+        switch (msg)
+        {
+            case FullDeleteMessage full:
+                (before, columnTypes) = await ExtractRowAsync(rel, full.OldRow, ct, mapping.Exclude);
+                key = ExtractKey(mapping, before);
+                break;
+
+            case KeyDeleteMessage keyMsg:
+                // KeyDeleteMessage.Key — это ReplicationTuple, из которого нужно извлечь значения
+                before = null;
+                columnTypes = null;
+                key = new Dictionary<string, object?>();
+                var keyIndex = 0;
+                await foreach (var value in keyMsg.Key.WithCancellation(ct))
+                {
+                    var col = rel.Columns[keyIndex];
+                    if (mapping.Key.Contains(col.ColumnName))
+                        key[col.ColumnName] = await value.Get<string?>();
+                    keyIndex++;
+                }
+                break;
+
+            default:
+                _logger.LogWarning("DELETE received without key data for {Schema}.{Table} (msg type: {MsgType})",
+                    rel.Namespace, rel.RelationName, msg.GetType().Name);
+                return;
+        }
 
         var cdc = new CdcMessage
         {
             Product = rel.Namespace,
             Table = rel.RelationName,
             Op = "DELETE",
-            Key = null,
-            Before = null,
+            Key = key,
+            Before = before,
             After = null,
+            ColumnTypes = columnTypes,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
         _logger.LogInformation("CDC DELETE {Schema}.{Table} → {Topics}",
             rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
 
-        return _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
+        await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
     public async ValueTask DisposeAsync()
