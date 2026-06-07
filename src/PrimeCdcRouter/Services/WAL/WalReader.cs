@@ -120,13 +120,22 @@ public sealed class WalReader : IAsyncDisposable
 
         var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
+        // Извлекаем старые значения (Before) из OldRow, если они доступны.
+        // pgoutput предоставляет OldRow только в FullUpdateMessage (REPLICA IDENTITY = FULL).
+        // В DefaultUpdateMessage и IndexUpdateMessage старые данные недоступны.
+        Dictionary<string, CdcField>? before = null;
+        if (msg is FullUpdateMessage fullMsg)
+        {
+            before = await ExtractRowAsync(rel, fullMsg.OldRow, ct, mapping.Exclude);
+        }
+
         var cdc = new CdcMessage
         {
             Product = rel.Namespace,
             Table = rel.RelationName,
             Op = "UPDATE",
             Key = ExtractKey(mapping, after),
-            Before = null,
+            Before = before,
             After = after,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
