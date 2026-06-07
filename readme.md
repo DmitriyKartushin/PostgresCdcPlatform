@@ -3,7 +3,7 @@
 ## Оглавление
 1. Введение
 2. Архитектурный обзор
-3. CDC‑сервисы
+3. Домены платформы
 4. Поток данных
 5. Kafka‑топики
 6. Формат CDC‑сообщений
@@ -173,70 +173,22 @@ contract.events
 
 # 8. YAML‑маппинг таблиц
 
+Актуальный маппинг из [`prime.mapping.yaml`](src/PrimeCdcRouter/Mapping/prime.mapping.yaml):
+
 ```yaml
 mapping:
   prime:
-    _topic: ["prime.cdc"]
+    defaultTopic: ["prime.cdc"]
 
-    contracts:
-      topic: []
-      key: ["contract_id"]
-      exclude: []
+    tables:
+      contracts:
+        key: [ "contract_id" ]
 
-    contract_statuses:
-      topic: []
-      key: ["status_id"]
-      exclude: []
+      accounts:
+        key: [ "account_id" ]
 
-    participants:
-      topic: []
-      key: ["participant_id"]
-      exclude: []
-
-    beneficiaries:
-      topic: []
-      key: ["beneficiary_id"]
-      exclude: []
-
-    accounts:
-      topic: []
-      key: ["account_id"]
-      exclude: []
-
-    account_balances:
-      topic: []
-      key: ["balance_id"]
-      exclude: []
-
-    operations:
-      topic: []
-      key: ["operation_id"]
-      exclude: []
-
-    operation_items:
-      topic: []
-      key: ["item_id"]
-      exclude: []
-
-    payments:
-      topic: []
-      key: ["payment_id"]
-      exclude: []
-
-    payment_statuses:
-      topic: []
-      key: ["status_id"]
-      exclude: []
-
-    requests:
-      topic: []
-      key: ["request_id"]
-      exclude: []
-
-    request_statuses:
-      topic: []
-      key: ["status_id"]
-      exclude: []
+      payments:
+        key: [ "payment_id" ]
 ```
 
 ---
@@ -336,6 +288,18 @@ Integration Database — MSSQL база данных, которая храни�
 
 # 14. Запуск в VS Code
 
+Перед запуском сервисов убедитесь, что все Docker-контейнеры запущены:
+
+```bash
+# Запустить инфраструктуру (PostgreSQL, Kafka, MSSQL)
+docker-compose up -d
+
+# Проверить статус
+docker-compose ps
+```
+
+Запуск каждого сервиса в отдельном терминале:
+
 ```bash
 cd src/PrimeCdcRouter
 dotnet run
@@ -355,21 +319,21 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **55 тестов** в 4 разных проектах.
+Платформа имеет полное покрытие тестами — **59 тестов** в 4 разных проектах.
 
-## Unit тесты (49 тестов, все проходят)
-
-| Проект | Тесты | Описание |
-|--------|-------|----------|
-| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 26 | Сериализация CDC, парсинг WAL, Kafka publisher |
-| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 12 | Relations lookup, event publishing |
-| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 11 | Integration writer, repository |
-
-## Integration тесты (6 тестов)
+## Unit тесты (54 теста, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
-| [`IntegrationTests`](tests/IntegrationTests/) | 6 | Взаимодействие с Docker-контейнерами PostgreSQL и Kafka |
+| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 23 | Сериализация CDC, парсинг WAL, Kafka publisher |
+| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 18 | Relations lookup, event publishing |
+| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 13 | Integration writer, repository |
+
+## Integration тесты (5 тестов)
+
+| Проект | Тесты | Описание |
+|--------|-------|----------|
+| [`IntegrationTests`](tests/IntegrationTests/) | 5 | Взаимодействие с Docker-контейнерами PostgreSQL и Kafka |
 
 ### Сценарии интеграционных тестов
 
