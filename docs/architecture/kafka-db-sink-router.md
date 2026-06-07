@@ -9,61 +9,51 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 ```
 ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
 │  prime.cdc  │────▶│             │     │             │
-└─────────────┘     │             │     │             │
-┌─────────────┐     │   Kafka     │────▶│  CdcConsumer│────▶┌─────────────────┐
-│  flex.cdc   │────▶│  Consumer   │     │  Service    │     │  Integration    │
-└─────────────┘     │  (single)   │     │             │     │  Writer         │
-┌─────────────┐     │             │     │             │     │  (MSSQL)        │
-│ legacy.cdc  │────▶│             │     │             │     └─────────────────┘
-└─────────────┘     └─────────────┘     └─────────────┘
+└─────────────┘     │   Kafka     │────▶│  CdcConsumer│────▶┌─────────────────┐
+                    │  Consumer   │     │  Service    │     │  Integration    │
+                    │  (single)   │     │             │     │  Writer         │
+                    └─────────────┘     └─────────────┘     │  (MSSQL)        │
+                                                             └─────────────────┘
 ```
-
-## Почему один consumer?
-
-Один consumer подписан на все три топика (`prime.cdc`, `flex.cdc`, `legacy.cdc`):
-
-1. **IntegrationDB** — единая таблица с колонкой `product`, нет смысла разделять consumer'ы
-2. **Идемпотентность** — один consumer гарантирует отсутствие race conditions при записи
-3. **Простота** — меньше кода, проще поддерживать
 
 ## Конфигурация
 
-```yaml
-connection_string: "Server=localhost;Database=integration_db;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False"
+[`appsettings.json`](src/KafkaDbSinkRouter/appsettings.json):
 
-kafka:
-  bootstrap_servers: "localhost:9092"
-  group_id: "kafka-db-sink-router"
-  topics:
-    - "prime.cdc"
-    - "flex.cdc"
-    - "legacy.cdc"
+```json
+{
+  "ConnectionString": "Server=localhost;Database=integration;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False",
+  "Kafka": {
+    "bootstrapServers": "127.0.0.1:9094",
+    "groupId": "kafka-db-sink-router",
+    "topics": ["prime.cdc"]
+  }
+}
 ```
 
 ## Идемпотентность
 
-### INSERT/UPDATE → MERGE
+### INSERT
 
 ```sql
-IF EXISTS (SELECT 1 FROM [payments] t WHERE [payment_id] = @payment_id)
-BEGIN
-    UPDATE [payments] SET [product] = @product, [amount] = @amount, ... WHERE [payment_id] = @payment_id
-END
-ELSE
-BEGIN
-    INSERT INTO [payments] ([product], [amount], ...) VALUES (@product, @amount, ...)
-END
+INSERT INTO [prime].[payments] ([product], [amount], ...) VALUES (@product, @amount, ...)
+```
+
+### UPDATE
+
+```sql
+UPDATE [prime].[payments] SET [product] = @product, [amount] = @amount, ... WHERE [payment_id] = @payment_id
 ```
 
 ### DELETE
 
 ```sql
-DELETE FROM [payments] WHERE [payment_id] = @payment_id
+DELETE FROM [prime].[payments] WHERE [payment_id] = @payment_id
 ```
 
 ### Логирование
 
-Каждое обработанное событие логируется через Serilog:
+Каждое обработанное событие логируется:
 
 ```
 INFO | CDC synced: product=prime entity=payments key=payment_id=123 op=INSERT
@@ -75,27 +65,20 @@ INFO | CDC synced: product=prime entity=payments key=payment_id=123 op=INSERT
 
 | Таблица | Описание | Ключевые колонки |
 |---------|----------|------------------|
-| `contracts` | Договоры всех доменов | `contract_id`, `product`, `product_code`, `participant_id`, `status` |
-| `participants` | Участники всех доменов | `participant_id`, `product`, `full_name`, `birth_date`, `status` |
-| `accounts` | Счета всех доменов | `account_id`, `product`, `contract_id`, `account_type`, `status` |
-| `operations` | Операции всех доменов | `operation_id`, `product`, `contract_id`, `operation_type` |
-| `payments` | Платежи всех доменов | `payment_id`, `product`, `external_ref`, `amount`, `operation_id` |
-| `requests` | Заявки всех доменов | `request_id`, `product`, `contract_id`, `request_type` |
-| `contracts` | Записи о договорах |
-| `participants` | Записи об участниках |
-| `accounts` | Записи о счетах |
-| `operations` | Записи об операциях |
-| `payments` | Записи о платежах |
-| `requests` | Записи о заявках |
+| `contracts` | Договоры | `contract_id`, `product`, `product_code`, `participant_id`, `status` |
+| `participants` | Участники | `participant_id`, `product`, `full_name`, `birth_date`, `status` |
+| `accounts` | Счета | `account_id`, `product`, `contract_id`, `account_type`, `status` |
+| `operations` | Операции | `operation_id`, `product`, `contract_id`, `operation_type` |
+| `payments` | Платежи | `payment_id`, `product`, `external_ref`, `amount`, `operation_id` |
+| `requests` | Заявки | `request_id`, `product`, `contract_id`, `request_type` |
 
 ### Именование таблиц
 
-Каждое CDC-событие содержит `product` (домен: prime, flex, legacy) и `entity` (имя сущности).
+Каждое CDC-событие содержит `product` (домен) и `entity` (имя сущности).
 Таблицы в IntegrationDB создаются по схеме: `[product].[entity]`.
 
 Например:
 - `product=prime, entity=contracts` → `prime.contracts`
-- `product=flex, entity=payments` → `flex.payments`
 
 ## Запуск
 
@@ -109,11 +92,12 @@ dotnet run
 ```
 src/KafkaDbSinkRouter/
 ├── KafkaDbSinkRouter.csproj
-├── appsettings.yaml
+├── appsettings.json
 ├── Program.cs
-├── CdcMessage.cs
 ├── Config/
 │   └── AppSettings.cs
+├── Repositories/
+│   ├── IIntegrationRepository.cs
+│   └── IntegrationRepository.cs
 └── Writers/
     └── IntegrationWriter.cs
-```

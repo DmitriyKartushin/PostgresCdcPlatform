@@ -32,14 +32,14 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 - Подписывается на Kafka-топик (например, `prime.cdc`) в группе `aggregate-event-publisher`
 - Получает каждое CDC-сообщение, десериализует в [`CdcMessage`](src/Shared/CdcMessage.cs)
 - Извлекает текущую строку (`After` либо `Before`)
-- Вызывает [`RelationsLookup.LookupIdAsync()`](src/AggregateEventPublisher/RelationJoin.cs:73) для поиска `contract_id`
+- Вызывает [`RelationsLookup.LookupIdAsync()`](src/AggregateEventPublisher/RelationJoin.cs:68) для поиска `contract_id`
 - Если `contract_id` найден — формирует [`AggregateEvent`](src/AggregateEventPublisher/EventPublisher.cs:72) и публикует через `EventPublisher`
 
 **Важно:** Если в сообщении нет ни `After`, ни `Before` (например, DELETE без данных), обработка пропускается с лог-сообщением.
 
 ### 2. RelationsLookup
 
-[`RelationsLookup.cs`](src/AggregateEventPublisher/RelationJoin.cs) — сервис для поиска `contract_id` через SQL-запросы с JOIN'ами.
+[`RelationsLookup`](src/AggregateEventPublisher/RelationJoin.cs) — сервис для поиска `contract_id` через SQL-запросы с JOIN'ами. Реализован в классе [`RelationsLookup`](src/AggregateEventPublisher/RelationJoin.cs:27).
 
 **Конфигурация** задаётся в YAML (секция `relations`):
 
@@ -62,18 +62,14 @@ relations:
    SELECT prime.contract_id FROM prime.contracts WHERE prime.contracts.contract_id = @id
    ```
 
-2. **С одним JOIN** — первый JOIN используется как FROM, WHERE берётся из `Where` с заменой `{id}` на `@id` (для `accounts`):
+2. **С JOIN'ами** — строится цепочка JOIN с WHERE из последнего JOIN, у которого есть `Where`:
    ```sql
-   SELECT prime.contract_id FROM prime.accounts WHERE prime.accounts.account_id = @id
+   SELECT prime.contract_id FROM prime.payments
+   JOIN prime.accounts AS a ON a.account_id = payments.account_id
+   WHERE payments.payment_id = @id
    ```
 
-3. **С JOIN и WHERE** — для `payments` поиск через `accounts`:
-   ```sql
-   SELECT prime.contract_id FROM prime.accounts AS a
-   WHERE prime.payments.payment_id = @id
-   ```
-
-**Параметризация:** SQL-запрос использует параметр `@id` (NpgsqlParameter), что предотвращает SQL-инъекции.
+**Параметризация:** SQL-запрос использует параметр `@id` (NpgsqlParameter) с явным указанием `NpgsqlDbType` на основе типа колонки из `CdcField.Type`, что предотвращает SQL-инъекции и обеспечивает корректную передачу типов.
 
 ### 3. EventPublisher
 
@@ -86,7 +82,7 @@ public class AggregateEvent
 {
     public string AggregateType { get; set; }  // "contract"
     public object AggregateId { get; set; }    // contract_id
-    public string EventType { get; set; }      // "c", "u", "d"
+    public string EventType { get; set; }      // "INSERT", "UPDATE", "DELETE"
     public string SourceEntity { get; set; }   // исходная таблица
     public string SourceOp { get; set; }       // операция CDC
     public Dictionary<string, object?>? Data { get; set; }
@@ -101,7 +97,8 @@ public class AggregateEvent
 [`Program.cs`](src/AggregateEventPublisher/Program.cs) — точка входа:
 
 - Загружает YAML-конфигурацию из `appsettings.yaml`
-- Валидирует наличие обязательных секций (`connection_string`, `kafka`, `relations`)
+- Валидирует наличие обязательных секций (`relations`, `aggregate`)
+- Загружает инфраструктурные настройки из `appsettings.json` (connection string, Kafka)
 - Регистрирует сервисы в DI-контейнере
 - Запускает `CdcConsumerService` как `HostedService`
 
@@ -122,9 +119,6 @@ relations:
   accounts:
     contract_id_column: "contract_id"
     pk_column: "account_id"
-    joins:
-      - table: "accounts"
-        on: "accounts.account_id = {id}"
 
   payments:
     contract_id_column: "contract_id"
@@ -138,20 +132,21 @@ relations:
 
 ## Развёртывание
 
-Каждый домен — отдельный экземпляр:
+Сервис настраивается на конкретный домен через `appsettings.json`:
 
-| Домен | Schema | Port | Kafka Consumer Topic | Output Topic |
-|-------|--------|------|---------------------|--------------|
-| Prime | prime | 5433 | `prime.cdc` | `contract.events` |
-| Flex | flex | 5434 | `flex.cdc` | `contract.events` |
-| Legacy | legacy | 5435 | `legacy.cdc` | `contract.events` |
+| Параметр | Значение |
+|----------|----------|
+| Schema | `prime` |
+| PostgreSQL Port | 5433 |
+| Kafka Consumer Topic | `prime.cdc` |
+| Output Topic | `contract.events` |
 
 ## Тестирование
 
 Проект содержит unit-тесты:
 
-| Файл | Тесты | Описание |
-|------|-------|----------|
+| Файл | Описание |
+|------|----------|
 | [`RelationsLookupTests.cs`](tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | Построение SQL, разрешение колонок, обработка ошибок |
 | [`EventPublisherTests.cs`](tests/AggregateEventPublisher.Tests/EventPublisherTests.cs) | Сериализация AggregateEvent, Dispose |
 | [`CdcConsumerServiceTests.cs`](tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | Обработка сообщений, null-кейсы, неизвестные entity |

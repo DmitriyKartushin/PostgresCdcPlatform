@@ -44,6 +44,7 @@ PostgresCdcPlatform/
 │   ├── architecture/
 │   │   ├── cdc-message-format.md
 │   │   ├── kafka-db-sink-router.md
+│   │   ├── logical-replication-npgsql.md
 │   │   ├── relations-lookup.md
 │   │   └── aggregate-event-publisher.md
 │   │
@@ -67,5 +68,4 @@ PostgresCdcPlatform/
 │
 ├── db/                                # Docker-скрипты инициализации БД
 ├── scripts/                           # Вспомогательные скрипты
-├── plans/                             # Планы разработки
 └── docker-compose.yml
