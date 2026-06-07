@@ -1,4 +1,3 @@
-
 using Shared;
 
 namespace AggregateEventPublisher.Tests;
@@ -212,7 +211,7 @@ public class RelationsLookupTests
     }
 
     [Fact]
-    public void ResolveColumnName_WithSchema_ShouldReturnQualified()
+    public void ResolveColumnName_WithoutDot_ShouldReturnPlainColumn()
     {
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
@@ -223,17 +222,17 @@ public class RelationsLookupTests
         var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
         // Act & Assert
-        // С колонкой без schema
+        // С колонкой без схемы — возвращаем как есть (схема не нужна в SELECT)
         var result1 = (string)method!.Invoke(lookup, new object[] { "contract_id" })!;
-        Assert.Equal("prime.contract_id", result1);
+        Assert.Equal("contract_id", result1);
 
-        // С alias (однобуквенный)
+        // С alias (однобуквенный) — возвращаем как есть
         var result2 = (string)method.Invoke(lookup, new object[] { "c.contract_id" })!;
         Assert.Equal("c.contract_id", result2);
     }
 
     [Fact]
-    public void ResolveColumnName_WithMultiCharAlias_ShouldAddSchema()
+    public void ResolveColumnName_WithMultiCharPrefix_ShouldReturnAsIs()
     {
         // Arrange
         var relations = new Dictionary<string, RelationEntry>();
@@ -246,8 +245,8 @@ public class RelationsLookupTests
         // Act
         var result = (string)method!.Invoke(lookup, new object[] { "cogs.contract_id" })!;
 
-        // Assert - multi-char alias должен получить schema
-        Assert.Equal("prime.cogs.contract_id", result);
+        // Assert — multi-char prefix возвращаем как есть (это алиас или таблица.колонка)
+        Assert.Equal("cogs.contract_id", result);
     }
 
     [Fact]
@@ -286,10 +285,11 @@ public class RelationsLookupTests
 
         // Assert
         // Ожидаемый SQL:
-        // SELECT prime.contract_id FROM prime.payments
+        // SELECT contract_id FROM prime.payments
         // JOIN prime.accounts AS a ON a.account_id = payments.account_id
         // WHERE payments.payment_id = @id
         Assert.StartsWith("SELECT", sql);
+        Assert.Contains("SELECT contract_id", sql);
         Assert.Contains("FROM prime.payments", sql);
         Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
         Assert.Contains("WHERE payments.payment_id = @id", sql);
@@ -367,5 +367,96 @@ public class RelationsLookupTests
 
         // Assert — должен вернуть 789 без SQL-запроса
         Assert.Equal(789L, result);
+    }
+
+    // ===== ConvertToNativeType =====
+
+    [Theory]
+    [InlineData("123", "bigint", 123L)]
+    [InlineData("0", "bigint", 0L)]
+    [InlineData("-1", "bigint", -1L)]
+    [InlineData("42", "integer", 42)]
+    [InlineData("32767", "smallint", (short)32767)]
+    [InlineData("1.5", "real", 1.5f)]
+    [InlineData("2.71", "double precision", 2.71)]
+    [InlineData("true", "boolean", true)]
+    [InlineData("false", "boolean", false)]
+    [InlineData("1", "boolean", true)]
+    [InlineData("t", "boolean", true)]
+    [InlineData("hello", "text", "hello")]
+    [InlineData("world", "character varying", "world")]
+    public void ConvertToNativeType_StringValue_ReturnsExpected(string input, string pgType, object expected)
+    {
+        // Arrange
+        var relations = new Dictionary<string, RelationEntry>();
+        var lookup = new RelationsLookup(relations, "", "prime", TestLogger.Create<RelationsLookup>());
+        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var resolveMethod = typeof(RelationsLookup).GetMethod("ResolveNpgsqlDbType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var dbType = resolveMethod!.Invoke(null, new object?[] { pgType })!;
+
+        // Act
+        var result = method!.Invoke(null, new object?[] { input, dbType });
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void ConvertToNativeType_NonStringValue_ReturnsAsIs()
+    {
+        // Arrange
+        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        // Act
+        var result = method!.Invoke(null, new object?[] { 42L, NpgsqlTypes.NpgsqlDbType.Bigint });
+
+        // Assert — long должен вернуться как есть
+        Assert.Equal(42L, result);
+    }
+
+    [Fact]
+    public void ConvertToNativeType_NullValue_ReturnsNull()
+    {
+        // Arrange
+        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        // Act
+        var result = method!.Invoke(null, new object?[] { null, NpgsqlTypes.NpgsqlDbType.Bigint });
+
+        // Assert
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void ConvertToNativeType_EmptyString_ReturnsNull()
+    {
+        // Arrange
+        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        // Act
+        var result = method!.Invoke(null, new object?[] { "", NpgsqlTypes.NpgsqlDbType.Bigint });
+
+        // Assert
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void ConvertToNativeType_InvalidFormat_ReturnsOriginalString()
+    {
+        // Arrange
+        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        // Act
+        var result = method!.Invoke(null, new object?[] { "not-a-number", NpgsqlTypes.NpgsqlDbType.Bigint });
+
+        // Assert — при ошибке парсинга возвращаем исходную строку
+        Assert.Equal("not-a-number", result);
+    }
+    [Fact]
+    public void ConvertToNativeType_NumericString_ReturnsDecimal()
+    {
+        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var result = method!.Invoke(null, new object?[] { "3.14", NpgsqlTypes.NpgsqlDbType.Numeric });
+        Assert.Equal(3.14m, result);
     }
 }

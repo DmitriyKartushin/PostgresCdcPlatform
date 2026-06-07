@@ -1,5 +1,8 @@
+﻿using System.Data;
+using System.Globalization;
 using System.Text.Json;
 using Npgsql;
+using NpgsqlTypes;
 using Shared;
 using YamlDotNet.Serialization;
 
@@ -27,6 +30,28 @@ public class RelationsLookup : IRelationsLookup
     private readonly string _connectionString;
     private readonly string _schema;
     private readonly ILogger<RelationsLookup> _logger;
+
+    /// <summary>
+    /// Маппинг имён типов PostgreSQL в NpgsqlDbType для указания точного типа параметра.
+    /// </summary>
+    private static readonly Dictionary<string, NpgsqlDbType> PgTypeToNpgsqlDbType = new(StringComparer.OrdinalIgnoreCase)
+    {
+        { "bigint", NpgsqlDbType.Bigint },
+        { "integer", NpgsqlDbType.Integer },
+        { "smallint", NpgsqlDbType.Smallint },
+        { "numeric", NpgsqlDbType.Numeric },
+        { "real", NpgsqlDbType.Real },
+        { "double precision", NpgsqlDbType.Double },
+        { "boolean", NpgsqlDbType.Boolean },
+        { "text", NpgsqlDbType.Text },
+        { "character varying", NpgsqlDbType.Varchar },
+        { "date", NpgsqlDbType.Date },
+        { "timestamp without time zone", NpgsqlDbType.Timestamp },
+        { "timestamp with time zone", NpgsqlDbType.TimestampTz },
+        { "jsonb", NpgsqlDbType.Jsonb },
+        { "json", NpgsqlDbType.Json },
+        { "bytea", NpgsqlDbType.Bytea },
+    };
 
     public RelationsLookup(
         Dictionary<string, RelationEntry> relations,
@@ -75,7 +100,14 @@ public class RelationsLookup : IRelationsLookup
             await conn.OpenAsync(cancellationToken);
 
             await using var cmd = new NpgsqlCommand(sql, conn);
-            cmd.Parameters.AddWithValue("@id", pkValue);
+
+            // Определяем NpgsqlDbType по типу колонки из CdcField.Type
+            // Это необходимо, т.к. WalReader может возвращать значения как string,
+            // и мы должны указать реальный тип PostgreSQL (не bigint = text).
+            var dbType = ResolveNpgsqlDbType(pkField.Type);
+            var nativeValue = ConvertToNativeType(pkValue, dbType);
+            cmd.Parameters.AddWithValue("@id", dbType, nativeValue ?? DBNull.Value);
+
             var result = await cmd.ExecuteScalarAsync(cancellationToken);
 
             if (result != null)
@@ -106,6 +138,56 @@ public class RelationsLookup : IRelationsLookup
             };
         }
         return value;
+    }
+
+    /// <summary>
+    /// Определяет NpgsqlDbType по имени типа PostgreSQL из CdcField.Type.
+    /// Если тип не найден, возвращает NpgsqlDbType.Text (безопасный fallback).
+    /// </summary>
+    private static NpgsqlDbType ResolveNpgsqlDbType(string? pgTypeName)
+    {
+        if (string.IsNullOrEmpty(pgTypeName))
+            return NpgsqlDbType.Text;
+
+        return PgTypeToNpgsqlDbType.TryGetValue(pgTypeName, out var dbType)
+            ? dbType
+            : NpgsqlDbType.Text;
+    }
+
+    /// <summary>
+    /// Конвертирует значение в нативный .NET тип, соответствующий NpgsqlDbType.
+    /// Необходимо, т.к. WalReader сохраняет все значения как string,
+    /// а Npgsql не умеет автоматически конвертировать string в числовые типы.
+    /// </summary>
+    private static object? ConvertToNativeType(object? value, NpgsqlDbType dbType)
+    {
+        if (value is not string strValue)
+            return value;
+
+        if (string.IsNullOrEmpty(strValue))
+            return null;
+
+        try
+        {
+            return dbType switch
+            {
+                NpgsqlDbType.Bigint => long.Parse(strValue, CultureInfo.InvariantCulture),
+                NpgsqlDbType.Integer => int.Parse(strValue, CultureInfo.InvariantCulture),
+                NpgsqlDbType.Smallint => short.Parse(strValue, CultureInfo.InvariantCulture),
+                NpgsqlDbType.Numeric => decimal.Parse(strValue, CultureInfo.InvariantCulture),
+                NpgsqlDbType.Real => float.Parse(strValue, CultureInfo.InvariantCulture),
+                NpgsqlDbType.Double => double.Parse(strValue, CultureInfo.InvariantCulture),
+                NpgsqlDbType.Boolean => strValue == "true" || strValue == "1" || strValue == "t",
+                NpgsqlDbType.Date or NpgsqlDbType.Timestamp or NpgsqlDbType.TimestampTz
+                    => PostgresTimestampParser.TryParse(strValue, out var dt) ? dt : value,
+                _ => value
+            };
+        }
+        catch (FormatException)
+        {
+            // Если не удалось распарсить — возвращаем как есть, Npgsql сам выдаст ошибку
+            return value;
+        }
     }
 
     private static string? ExtractColumnName(string columnName)
@@ -165,13 +247,9 @@ public class RelationsLookup : IRelationsLookup
     private string ResolveColumnName(string columnName)
     {
         if (columnName.Contains('.'))
-        {
-            var parts = columnName.Split('.');
-            if (parts[0].Length <= 2)
-                return columnName;
-            return $"{_schema}.{parts[0]}.{parts[1]}";
-        }
-        return $"{_schema}.{columnName}";
+            return columnName;
+
+        return columnName;
     }
 
     private string ResolveCondition(string condition)
@@ -179,3 +257,4 @@ public class RelationsLookup : IRelationsLookup
         return condition.Replace("{id}", "@id");
     }
 }
+
