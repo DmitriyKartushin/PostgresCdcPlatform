@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using Shared;
@@ -9,16 +8,6 @@ public class IntegrationRepository : IIntegrationRepository
 {
     private readonly string _connectionString;
     private readonly ILogger<IntegrationRepository> _logger;
-
-    /// <summary>
-    /// Типы PostgreSQL, которые должны быть сконвертированы в DateTime для MSSQL.
-    /// </summary>
-    private static readonly HashSet<string> DateTimeTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "timestamp with time zone",
-        "timestamp without time zone",
-        "date",
-    };
 
     public IntegrationRepository(
         string connectionString,
@@ -115,7 +104,32 @@ public class IntegrationRepository : IIntegrationRepository
             try
             {
                 var field = kvp.Value;
-                result[kvp.Key] = ConvertValue(field?.Value, schema, table, kvp.Key, field?.Type);
+                if (field == null)
+                {
+                    result[kvp.Key] = null;
+                    continue;
+                }
+
+                var value = field.Value;
+                var pgType = field.Type;
+
+                // Если это datetime-колонка и значение — строка, парсим в DateTime
+                if (value is string strValue && pgType != null && PostgresTimestampParser.IsDateTimeType(pgType))
+                {
+                    if (PostgresTimestampParser.TryParse(strValue, out var parsed))
+                    {
+                        _logger.LogTrace("Parsed datetime column {Schema}.{Table}.{Column}: '{Value}' → {Parsed} (pg_type={PgType})",
+                            schema, table, kvp.Key, strValue, parsed, pgType);
+                        result[kvp.Key] = parsed;
+                        continue;
+                    }
+
+                    _logger.LogWarning(
+                        "Column {Schema}.{Table}.{Column} is datetime type (pg_type={PgType}) but value '{Value}' could not be parsed. Passing as string.",
+                        schema, table, kvp.Key, pgType, strValue);
+                }
+
+                result[kvp.Key] = value;
             }
             catch (Exception ex)
             {
@@ -135,196 +149,9 @@ public class IntegrationRepository : IIntegrationRepository
         var result = new Dictionary<string, object>(source.Count);
         foreach (var kvp in source)
         {
-            result[kvp.Key] = ConvertValue(kvp.Value?.Value, null, null, kvp.Key, null) ?? throw new InvalidOperationException(
+            result[kvp.Key] = kvp.Value?.Value ?? throw new InvalidOperationException(
                 $"Key value cannot be null for key: {kvp.Key}");
         }
-        return result;
-    }
-
-    /// <summary>
-    /// Рекурсивно конвертирует JsonElement в фактическое значение.
-    /// Для строк проверяет через pgType, нужно ли парсить как datetime.
-    /// </summary>
-    private object? ConvertValue(object? value, string? schema, string? table, string? column, string? pgType)
-    {
-        if (value is JsonElement jsonElement)
-        {
-            return ExtractJsonValue(jsonElement, schema, table, column, pgType);
-        }
-        
-        return value;
-    }
-
-    /// <summary>
-    /// Извлекает фактическое значение из JsonElement в зависимости от его типа.
-    /// Для строковых значений проверяет через pgType, является ли колонка datetime.
-    /// </summary>
-    private object ExtractJsonValue(JsonElement element, string? schema, string? table, string? column, string? pgType)
-    {
-        return element.ValueKind switch
-        {
-            JsonValueKind.String => ConvertJsonString(element.GetString() ?? "", schema, table, column, pgType),
-            JsonValueKind.Number => element.TryGetInt64(out var longVal) ? (object)longVal : element.GetDouble(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null => null!,
-            JsonValueKind.Undefined => null!,
-            JsonValueKind.Object => element.ToString(), // сериализуем как JSON-строку
-            JsonValueKind.Array => element.ToString(), // сериализуем как JSON-строку
-            _ => element.ToString()
-        };
-    }
-
-    /// <summary>
-    /// Конвертирует строковое значение из JSON.
-    /// Если pgType определён как datetime — парсит дату.
-    /// Иначе возвращает строку как есть.
-    /// </summary>
-    private object ConvertJsonString(string value, string? schema, string? table, string? column, string? pgType)
-    {
-        // Если нет информации о типе колонки — возвращаем строку
-        if (pgType == null || !IsDateTimeType(pgType))
-        {
-            return value;
-        }
-
-        // Парсим datetime по формату PostgreSQL pgoutput
-        if (TryParsePostgresTimestamp(value, out var parsed))
-        {
-            _logger.LogTrace("Parsed datetime column {Schema}.{Table}.{Column}: '{Value}' → {Parsed} (pg_type={PgType})",
-                schema, table, column, value, parsed, pgType);
-            return parsed;
-        }
-
-        // Если не удалось распарсить — логируем warning и возвращаем строку
-        _logger.LogWarning(
-            "Column {Schema}.{Table}.{Column} is datetime type (pg_type={PgType}) but value '{Value}' could not be parsed. Passing as string.",
-            schema, table, column, pgType, value);
-        return value;
-    }
-
-    /// <summary>
-    /// Определяет, является ли тип PostgreSQL datetime-типом.
-    /// </summary>
-    internal static bool IsDateTimeType(string pgType) => DateTimeTypes.Contains(pgType);
-
-    /// <summary>
-    /// Парсит timestamp в формате PostgreSQL pgoutput.
-    /// pgoutput возвращает timestamptz в формате "2026-06-01 16:05:00.123456+03"
-    /// (с пробелом вместо T и offset без двоеточия).
-    /// </summary>
-    internal static bool TryParsePostgresTimestamp(string value, out DateTime result)
-    {
-        result = default;
-
-        if (string.IsNullOrEmpty(value) || value.Length < 10)
-            return false;
-
-        // Быстрая проверка: дата всегда начинается с YYYY-MM-DD
-        if (value[4] != '-' || value[7] != '-')
-            return false;
-
-        // Нормализуем: заменяем первый пробел на T, добавляем :00 к offset
-        var normalized = NormalizeTimestamp(value);
-
-        // Пробуем распарсить с explicit форматами
-        var culture = System.Globalization.CultureInfo.InvariantCulture;
-        var styles = System.Globalization.DateTimeStyles.AdjustToUniversal;
-
-        // Формат PostgreSQL timestamptz: yyyy-MM-ddTHH:mm:ss.ffffffzzz
-        if (DateTime.TryParseExact(normalized,
-                [
-                    "yyyy-MM-ddTHH:mm:ss.ffffffzzz",
-                    "yyyy-MM-ddTHH:mm:ss.fffffzzz",
-                    "yyyy-MM-ddTHH:mm:ss.ffffzzz",
-                    "yyyy-MM-ddTHH:mm:ss.fffzzz",
-                    "yyyy-MM-ddTHH:mm:ss.ffzzz",
-                    "yyyy-MM-ddTHH:mm:ss.fzzz",
-                    "yyyy-MM-ddTHH:mm:sszzz",
-                    "yyyy-MM-ddTHH:mm:ss.ffffff",
-                    "yyyy-MM-ddTHH:mm:ss.fffff",
-                    "yyyy-MM-ddTHH:mm:ss.ffff",
-                    "yyyy-MM-ddTHH:mm:ss.fff",
-                    "yyyy-MM-ddTHH:mm:ss.ff",
-                    "yyyy-MM-ddTHH:mm:ss.f",
-                    "yyyy-MM-ddTHH:mm:ss",
-                    "yyyy-MM-dd",
-                ],
-                culture, styles, out var dt))
-        {
-            result = dt;
-            return true;
-        }
-
-        // Fallback: гибкий парсинг
-        if (DateTime.TryParse(normalized, culture, styles, out var dtFallback))
-        {
-            result = dtFallback;
-            return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Нормализует строку из PostgreSQL pgoutput в ISO 8601:
-    ///   "2026-06-01 16:05:00.123456+03"   → "2026-06-01T16:05:00.123456+03:00"
-    ///   "2026-06-01 16:05:00.123456+0300" → "2026-06-01T16:05:00.123456+03:00"
-    ///   "2026-06-01 16:05:00"             → "2026-06-01T16:05:00"
-    ///   "2026-06-01"                      → "2026-06-01" (не меняется)
-    /// </summary>
-    internal static string NormalizeTimestamp(string value)
-    {
-        // Заменяем первый пробел на 'T' (между датой и временем)
-        var spaceIdx = value.IndexOf(' ');
-        string result;
-        if (spaceIdx > 0)
-        {
-            result = string.Concat(value.AsSpan(0, spaceIdx), "T", value.AsSpan(spaceIdx + 1));
-        }
-        else
-        {
-            // Нет пробела — либо ISO-8601 с 'T', либо чистая дата YYYY-MM-DD
-            return value;
-        }
-
-        // Нормализуем timezone offset в формат +HH:MM
-        var len = result.Length;
-        if (len >= 3)
-        {
-            // Ищем последний '+' (timezone offset, после даты)
-            var plusPos = result.LastIndexOf('+');
-            if (plusPos > 10)
-            {
-                var offsetLen = len - plusPos;
-                if (offsetLen == 3) // +03 → +03:00
-                {
-                    return result + ":00";
-                }
-                if (offsetLen == 5) // +0300 → +03:00
-                {
-                    return result.Insert(plusPos + 3, ":");
-                }
-                // offsetLen == 6 (+03:00) — уже корректный формат
-            }
-
-            // Ищем последний '-' ПОСЛЕ даты (позиция > 10), это timezone offset
-            var minusPos = result.LastIndexOf('-');
-            if (minusPos > 10)
-            {
-                var offsetLen = len - minusPos;
-                if (offsetLen == 3) // -05 → -05:00
-                {
-                    return result + ":00";
-                }
-                if (offsetLen == 5) // -0500 → -05:00
-                {
-                    return result.Insert(minusPos + 3, ":");
-                }
-                // offsetLen == 6 (-05:00) — уже корректный формат
-            }
-        }
-
         return result;
     }
 

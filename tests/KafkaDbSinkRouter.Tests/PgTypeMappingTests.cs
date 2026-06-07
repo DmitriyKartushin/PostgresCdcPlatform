@@ -1,15 +1,14 @@
-using System.Reflection;
-using KafkaDbSinkRouter.Repositories;
+
+using Shared;
 
 namespace KafkaDbSinkRouter.Tests;
 
 /// <summary>
 /// Тесты для маппинга типов PostgreSQL → MSSQL.
-/// Тестирует статические методы IntegrationRepository:
+/// Тестирует статические методы PostgresTimestampParser:
 ///   - IsDateTimeType()
-///   - TryParsePostgresTimestamp()
-///   - NormalizeTimestamp()
-///   - ConvertJsonString() (через reflection, т.к. private)
+///   - TryParse()
+///   - Normalize()
 /// </summary>
 public class PgTypeMappingTests
 {
@@ -33,13 +32,13 @@ public class PgTypeMappingTests
     public void IsDateTimeType_VariousInputs_ReturnsExpected(string pgType, bool expected)
     {
         // Act
-        var result = IntegrationRepository.IsDateTimeType(pgType);
+        var result = PostgresTimestampParser.IsDateTimeType(pgType);
 
         // Assert
         Assert.Equal(expected, result);
     }
 
-    // ===== TryParsePostgresTimestamp =====
+    // ===== TryParse =====
 
     [Theory]
     [InlineData("2026-06-01 16:05:00.123456+03", true)]   // pgoutput формат с offset
@@ -52,10 +51,10 @@ public class PgTypeMappingTests
     [InlineData("", false)]                                // пустая строка
     [InlineData("2026-06-01-AB", false)]                   // артикул, похожий на дату
     [InlineData("2026-13-01", false)]                      // невалидный месяц
-    public void TryParsePostgresTimestamp_VariousInputs_ReturnsExpected(string input, bool expected)
+    public void TryParse_VariousInputs_ReturnsExpected(string input, bool expected)
     {
         // Act
-        var result = IntegrationRepository.TryParsePostgresTimestamp(input, out var parsed);
+        var result = PostgresTimestampParser.TryParse(input, out var parsed);
 
         // Assert
         Assert.Equal(expected, result);
@@ -66,13 +65,13 @@ public class PgTypeMappingTests
     }
 
     [Fact]
-    public void TryParsePostgresTimestamp_WithOffset_ReturnsCorrectUtc()
+    public void TryParse_WithOffset_ReturnsCorrectUtc()
     {
         // Arrange: московское время +03, 16:05 → UTC 13:05
         const string input = "2026-06-01 16:05:00.123456+03";
 
         // Act
-        var result = IntegrationRepository.TryParsePostgresTimestamp(input, out var parsed);
+        var result = PostgresTimestampParser.TryParse(input, out var parsed);
 
         // Assert
         Assert.True(result);
@@ -84,13 +83,13 @@ public class PgTypeMappingTests
     }
 
     [Fact]
-    public void TryParsePostgresTimestamp_DateOnly_ParsesCorrectly()
+    public void TryParse_DateOnly_ParsesCorrectly()
     {
         // Arrange
         const string input = "1990-05-15";
 
         // Act
-        var result = IntegrationRepository.TryParsePostgresTimestamp(input, out var parsed);
+        var result = PostgresTimestampParser.TryParse(input, out var parsed);
 
         // Assert
         Assert.True(result);
@@ -103,13 +102,13 @@ public class PgTypeMappingTests
     }
 
     [Fact]
-    public void TryParsePostgresTimestamp_WithNegativeOffset_ReturnsCorrectUtc()
+    public void TryParse_WithNegativeOffset_ReturnsCorrectUtc()
     {
         // Arrange: -05:00, 14:30 → UTC 19:30
         const string input = "2026-06-01 14:30:00.000000-05";
 
         // Act
-        var result = IntegrationRepository.TryParsePostgresTimestamp(input, out var parsed);
+        var result = PostgresTimestampParser.TryParse(input, out var parsed);
 
         // Assert
         Assert.True(result);
@@ -117,7 +116,7 @@ public class PgTypeMappingTests
         Assert.Equal(30, parsed.Minute);
     }
 
-    // ===== NormalizeTimestamp =====
+    // ===== Normalize =====
 
     [Theory]
     [InlineData("2026-06-01 16:05:00.123456+03", "2026-06-01T16:05:00.123456+03:00")]
@@ -128,132 +127,12 @@ public class PgTypeMappingTests
     [InlineData("2026-06-01 16:05:00.123456-05", "2026-06-01T16:05:00.123456-05:00")]
     [InlineData("2026-06-01 16:05:00.123456-0500", "2026-06-01T16:05:00.123456-05:00")]
     [InlineData("2026-06-01 16:05:00.123456+05:30", "2026-06-01T16:05:00.123456+05:30")]  // уже с :
-    public void NormalizeTimestamp_VariousInputs_ReturnsExpected(string input, string expected)
+    public void Normalize_VariousInputs_ReturnsExpected(string input, string expected)
     {
         // Act
-        var result = IntegrationRepository.NormalizeTimestamp(input);
+        var result = PostgresTimestampParser.Normalize(input);
 
         // Assert
         Assert.Equal(expected, result);
-    }
-
-    // ===== ConvertJsonString (через reflection) =====
-
-    [Fact]
-    public void ConvertJsonString_WhenColumnIsDateTime_ParsesTimestamp()
-    {
-        // Arrange
-        var method = GetConvertJsonStringMethod();
-        var repo = CreateRepository();
-
-        // Act
-        var result = method.Invoke(repo,
-            ["2026-06-01 16:05:00.123456+03", "prime", "contracts", "created_at", "timestamp with time zone"])!;
-
-        // Assert
-        // Метод возвращает object, внутри которого DateTime (UTC, т.к. AdjustToUniversal)
-        Assert.IsType<DateTime>(result);
-        var dt = (DateTime)result;
-        Assert.Equal(2026, dt.Year);
-        Assert.Equal(6, dt.Month);
-        Assert.Equal(1, dt.Day);
-        Assert.Equal(13, dt.Hour);  // 16:05 MSK = 13:05 UTC
-        Assert.Equal(5, dt.Minute);
-        Assert.Equal(DateTimeKind.Utc, dt.Kind);
-    }
-
-    [Fact]
-    public void ConvertJsonString_WhenColumnIsNotDateTime_ReturnsString()
-    {
-        // Arrange
-        var method = GetConvertJsonStringMethod();
-        var repo = CreateRepository();
-
-        // Act
-        var result = (string)method.Invoke(repo,
-            ["ART-123", "prime", "contracts", "product_code", "text"])!;
-
-        // Assert
-        Assert.Equal("ART-123", result);
-    }
-
-    [Fact]
-    public void ConvertJsonString_WhenPgTypeIsNull_ReturnsString()
-    {
-        // Arrange
-        var method = GetConvertJsonStringMethod();
-        var repo = CreateRepository();
-
-        // Act
-        var result = (string)method.Invoke(repo,
-            ["2026-06-01 16:05:00", "prime", "contracts", "created_at", null])!;
-
-        // Assert
-        Assert.Equal("2026-06-01 16:05:00", result);
-    }
-
-    [Fact]
-    public void ConvertJsonString_WhenColumnIsNotInDateTimeTypes_ReturnsString()
-    {
-        // Arrange
-        var method = GetConvertJsonStringMethod();
-        var repo = CreateRepository();
-
-        // Act
-        var result = (string)method.Invoke(repo,
-            ["2026-06-01 16:05:00", "prime", "contracts", "created_at", "integer"])!;
-
-        // Assert
-        Assert.Equal("2026-06-01 16:05:00", result);
-    }
-
-    [Fact]
-    public void ConvertJsonString_WhenColumnIsNull_ReturnsString()
-    {
-        // Arrange
-        var method = GetConvertJsonStringMethod();
-        var repo = CreateRepository();
-
-        // Act
-        var result = (string)method.Invoke(repo,
-            ["2026-06-01 16:05:00", "prime", "contracts", null, "timestamp with time zone"])!;
-
-        // Assert
-        Assert.Equal("2026-06-01 16:05:00", result);
-    }
-
-    [Fact]
-    public void ConvertJsonString_WhenParsingFails_ReturnsOriginalString()
-    {
-        // Arrange
-        var method = GetConvertJsonStringMethod();
-        var repo = CreateRepository();
-
-        // Act: невалидная дата для datetime колонки
-        var result = (string)method.Invoke(repo,
-            ["not-a-date", "prime", "contracts", "created_at", "timestamp with time zone"])!;
-
-        // Assert: возвращает исходную строку (с warning-логированием)
-        Assert.Equal("not-a-date", result);
-    }
-
-    // ===== Private helpers =====
-
-    private static MethodInfo GetConvertJsonStringMethod()
-    {
-        var method = typeof(IntegrationRepository)
-            .GetMethod("ConvertJsonString",
-                BindingFlags.NonPublic | BindingFlags.Instance);
-
-        Assert.NotNull(method);
-        return method;
-    }
-
-    private static IntegrationRepository CreateRepository()
-    {
-        // Создаём репозиторий с тестовым connection string (не будет использован)
-        return new IntegrationRepository(
-            "Server=localhost;Database=test;Trusted_Connection=True;",
-            TestLogger.Create<IntegrationRepository>());
     }
 }

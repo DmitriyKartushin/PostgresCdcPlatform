@@ -1,4 +1,5 @@
-﻿using Npgsql;
+using System.Text.Json;
+using Npgsql;
 using Shared;
 using YamlDotNet.Serialization;
 
@@ -64,7 +65,7 @@ public class RelationsLookup : IRelationsLookup
             _logger.LogWarning("PK column {PkColumn} not found in entity {Entity}", relationConfig.PkColumn, entity);
             return null;
         }
-        var pkValue = pkField.Value;
+        var pkValue = ExtractValue(pkField.Value);
 
         var sql = BuildSql(entity, relationConfig);
 
@@ -88,6 +89,23 @@ public class RelationsLookup : IRelationsLookup
             _logger.LogError(ex, "Failed to lookup {TargetColumn}: {SQL}", targetColumn, sql);
             return null;
         }
+    }
+
+    private static object? ExtractValue(object? value)
+    {
+        if (value is JsonElement je)
+        {
+            return je.ValueKind switch
+            {
+                JsonValueKind.String => je.GetString(),
+                JsonValueKind.Number => je.TryGetInt64(out var l) ? l : je.GetDouble(),
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Null => null,
+                _ => je.GetRawText()
+            };
+        }
+        return value;
     }
 
     private static string? ExtractColumnName(string columnName)

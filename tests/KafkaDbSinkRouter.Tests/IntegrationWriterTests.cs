@@ -1,3 +1,4 @@
+using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Moq;
 using Shared;

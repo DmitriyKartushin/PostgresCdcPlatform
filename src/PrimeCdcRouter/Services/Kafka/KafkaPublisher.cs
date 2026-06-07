@@ -16,8 +16,8 @@ public class KafkaPublisher : IDisposable
         var config = new ProducerConfig
         {
             BootstrapServers = bootstrapServers,
-            Acks = Acks.Leader,
-            EnableIdempotence = false,
+            Acks = Acks.All,
+            EnableIdempotence = true,
             MessageSendMaxRetries = 3,
             RetryBackoffMs = 100,
             SocketTimeoutMs = 5000,
@@ -66,7 +66,7 @@ public class KafkaPublisher : IDisposable
         if (message.Key == null || message.Key.Count == 0)
             return string.Empty;
 
-        var keyParts = message.Key.Select(kvp => $"{kvp.Key}={kvp.Value}");
+        var keyParts = message.Key.Select(kvp => $"{kvp.Key}={kvp.Value?.Value}");
         return string.Join(",", keyParts);
     }
 

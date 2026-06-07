@@ -1,4 +1,6 @@
 
+using Shared;
+
 namespace AggregateEventPublisher.Tests;
 
 public class RelationsLookupTests

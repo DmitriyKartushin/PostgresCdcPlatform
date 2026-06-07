@@ -37,7 +37,7 @@ public class CdcConsumerServiceTests
 
         // Assert
         _relationsLookupMock.Verify(
-            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _eventPublisherMock.Verify(
             x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
@@ -68,7 +68,7 @@ public class CdcConsumerServiceTests
 
         // Assert
         _relationsLookupMock.Verify(
-            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _eventPublisherMock.Verify(
             x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
@@ -83,9 +83,9 @@ public class CdcConsumerServiceTests
         {
             Table = "unknown_table",
             Op = "c",
-            After = new Dictionary<string, object?>
+            After = new Dictionary<string, CdcField>
             {
-                { "id", 1 }
+                { "id", new CdcField { Value = 1, Type = "integer" } }
             },
             TsMs = 3000
         };
@@ -94,7 +94,7 @@ public class CdcConsumerServiceTests
 
         // RelationsLookup возвращает null для неизвестной entity
         _relationsLookupMock
-            .Setup(x => x.LookupIdAsync("unknown_table", It.IsAny<Dictionary<string, object?>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
+            .Setup(x => x.LookupIdAsync("unknown_table", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
             .ReturnsAsync((object?)null);
 
         using var cts = new CancellationTokenSource();
@@ -106,7 +106,7 @@ public class CdcConsumerServiceTests
 
         // Assert
         _relationsLookupMock.Verify(
-            x => x.LookupIdAsync("unknown_table", It.IsAny<Dictionary<string, object?>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
+            x => x.LookupIdAsync("unknown_table", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
             Times.Once);
         _eventPublisherMock.Verify(
             x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
@@ -121,10 +121,10 @@ public class CdcConsumerServiceTests
         {
             Table = "contracts",
             Op = "u",
-            After = new Dictionary<string, object?>
+            After = new Dictionary<string, CdcField>
             {
-                { "contract_id", 456 },
-                { "status", "active" }
+                { "contract_id", new CdcField { Value = 456, Type = "integer" } },
+                { "status", new CdcField { Value = "active", Type = "text" } }
             },
             TsMs = 2000
         };
@@ -133,7 +133,7 @@ public class CdcConsumerServiceTests
 
         // RelationsLookup возвращает contract_id
         _relationsLookupMock
-            .Setup(x => x.LookupIdAsync("contracts", It.IsAny<Dictionary<string, object?>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
+            .Setup(x => x.LookupIdAsync("contracts", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
             .ReturnsAsync(456L);
 
         using var cts = new CancellationTokenSource();
@@ -145,7 +145,7 @@ public class CdcConsumerServiceTests
 
         // Assert
         _relationsLookupMock.Verify(
-            x => x.LookupIdAsync("contracts", It.Is<Dictionary<string, object?>>(d => d.ContainsKey("contract_id")), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
+            x => x.LookupIdAsync("contracts", It.Is<Dictionary<string, CdcField>>(d => d.ContainsKey("contract_id")), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
             Times.Once);
 
         _eventPublisherMock.Verify(

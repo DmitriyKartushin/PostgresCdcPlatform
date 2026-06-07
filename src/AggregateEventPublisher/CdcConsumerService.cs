@@ -10,6 +10,12 @@ namespace AggregateEventPublisher;
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly IConsumer<string, string> _consumer;
     private readonly IRelationsLookup _relationsLookup;
     private readonly IEventPublisher _eventPublisher;
@@ -103,7 +109,7 @@ public class CdcConsumerService : BackgroundService
     {
         try
         {
-            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value);
+            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
             if (cdcMessage == null)
             {
                 _logger.LogWarning("Failed to deserialize CDC message: {Value}", message.Value);
