@@ -24,22 +24,13 @@ public class CdcMessage
     public string Op { get; set; } = string.Empty; // INSERT, UPDATE, DELETE
 
     [JsonPropertyName("key")]
-    public Dictionary<string, object?> Key { get; set; } = new();
+    public Dictionary<string, CdcField> Key { get; set; } = new();
 
     [JsonPropertyName("before")]
-    public Dictionary<string, object?>? Before { get; set; }
+    public Dictionary<string, CdcField>? Before { get; set; }
 
     [JsonPropertyName("after")]
-    public Dictionary<string, object?>? After { get; set; }
-
-    /// <summary>
-    /// Типы колонок из PostgreSQL pgoutput (column_name → pg_type_name).
-    /// Заполняется WalReader из RelationMessage.Columns[i].ColumnType.
-    /// Используется KafkaDbSinkRouter для правильного маппинга типов PostgreSQL → MSSQL.
-    /// Поле nullable для обратной совместимости со старыми сообщениями.
-    /// </summary>
-    [JsonPropertyName("column_types")]
-    public Dictionary<string, string>? ColumnTypes { get; set; }
+    public Dictionary<string, CdcField>? After { get; set; }
 
     [JsonPropertyName("ts_ms")]
     public long TsMs { get; set; }

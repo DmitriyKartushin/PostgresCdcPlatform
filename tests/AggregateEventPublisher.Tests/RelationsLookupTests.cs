@@ -1,3 +1,4 @@
+
 namespace AggregateEventPublisher.Tests;
 
 public class RelationsLookupTests
@@ -11,7 +12,7 @@ public class RelationsLookupTests
         var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var currentRow = new Dictionary<string, object?> { { "payment_id", 123 } };
+        var currentRow = new Dictionary<string, CdcField> { { "payment_id", new CdcField { Value = 123 } } };
 
         // Act
         var result = await lookup.LookupIdAsync("unknown_table", currentRow, "contract_id");
@@ -40,7 +41,7 @@ public class RelationsLookupTests
         var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var currentRow = new Dictionary<string, object?> { { "other_column", 123 } }; // payment_id отсутствует
+        var currentRow = new Dictionary<string, CdcField> { { "other_column", new CdcField { Value = 123 } } }; // payment_id отсутствует
 
         // Act
         var result = await lookup.LookupIdAsync("payments", currentRow, "contract_id");
@@ -312,10 +313,10 @@ public class RelationsLookupTests
         var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var currentRow = new Dictionary<string, object?>
+        var currentRow = new Dictionary<string, CdcField>
         {
-            { "contract_id", 456L },
-            { "status", "active" }
+            { "contract_id", new CdcField { Value = 456L } },
+            { "status", new CdcField { Value = "active" } }
         };
 
         // Act
@@ -352,11 +353,11 @@ public class RelationsLookupTests
         var logger = TestLogger.Create<RelationsLookup>();
 
         var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var currentRow = new Dictionary<string, object?>
+        var currentRow = new Dictionary<string, CdcField>
         {
-            { "contract_id", 789L },
-            { "account_id", 123 },
-            { "account_type", "current" }
+            { "contract_id", new CdcField { Value = 789L } },
+            { "account_id", new CdcField { Value = 123 } },
+            { "account_type", new CdcField { Value = "current" } }
         };
 
         // Act

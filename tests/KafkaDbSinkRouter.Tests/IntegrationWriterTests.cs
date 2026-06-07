@@ -1,5 +1,4 @@
 using KafkaDbSinkRouter.Writers;
-using KafkaDbSinkRouter.Repositories;
 using Moq;
 using Shared;
 
@@ -30,12 +29,12 @@ public class IntegrationWriterTests
             Product = "prime",
             Entity = "contracts",
             Op = "INSERT",
-            Key = new Dictionary<string, object> { { "contract_id", 123 } },
-            After = new Dictionary<string, object?> 
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            After = new Dictionary<string, CdcField> 
             { 
-                { "contract_id", 123 }, 
-                { "product_code", "Prime.Family" },
-                { "status", "active" }
+                { "contract_id", new CdcField { Value = 123 } }, 
+                { "product_code", new CdcField { Value = "Prime.Family" } },
+                { "status", new CdcField { Value = "active" } }
             }
         };
 
@@ -46,12 +45,11 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.InsertAsync(
             "prime",
             "contracts",
-            It.Is<Dictionary<string, object?>>(d => 
-                d["contract_id"]!.ToString() == "123" &&
-                d["product_code"]!.ToString() == "Prime.Family" &&
-                d["status"]!.ToString() == "active"),
-            It.Is<Dictionary<string, object>>(k => k["contract_id"]!.ToString() == "123"),
-            It.IsAny<Dictionary<string, string>?>(),
+            It.Is<Dictionary<string, CdcField>>(d => 
+                d["contract_id"].Value!.ToString() == "123" &&
+                d["product_code"].Value!.ToString() == "Prime.Family" &&
+                d["status"].Value!.ToString() == "active"),
+            It.Is<Dictionary<string, CdcField>>(k => k["contract_id"].Value!.ToString() == "123"),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -68,9 +66,9 @@ public class IntegrationWriterTests
             Product = "prime",
             Entity = "contracts",
             Op = "UPDATE",
-            Key = new Dictionary<string, object> { { "contract_id", 123 } },
-            Before = new Dictionary<string, object?> { { "contract_id", 123 }, { "status", "pending" } },
-            After = new Dictionary<string, object?> { { "contract_id", 123 }, { "status", "active" } }
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            Before = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } }, { "status", new CdcField { Value = "pending" } } },
+            After = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } }, { "status", new CdcField { Value = "active" } } }
         };
 
         // Act
@@ -80,9 +78,8 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.UpdateAsync(
             "prime",
             "contracts",
-            It.Is<Dictionary<string, object?>>(d => d["status"]!.ToString() == "active"),
-            It.IsAny<Dictionary<string, object>>(),
-            It.IsAny<Dictionary<string, string>?>(),
+            It.Is<Dictionary<string, CdcField>>(d => d["status"].Value!.ToString() == "active"),
+            It.IsAny<Dictionary<string, CdcField>>(),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -99,8 +96,8 @@ public class IntegrationWriterTests
             Product = "prime",
             Entity = "contracts",
             Op = "DELETE",
-            Key = new Dictionary<string, object> { { "contract_id", 123 } },
-            Before = new Dictionary<string, object?> { { "contract_id", 123 }, { "status", "active" } }
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            Before = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } }, { "status", new CdcField { Value = "active" } } }
         };
 
         // Act
@@ -110,12 +107,12 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.DeleteAsync(
             "prime",
             "contracts",
-            It.Is<Dictionary<string, object>>(k => k["contract_id"]!.ToString() == "123"),
+            It.Is<Dictionary<string, CdcField>>(k => k["contract_id"].Value!.ToString() == "123"),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
-        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<Dictionary<string, string>?>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<Dictionary<string, string>?>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -130,16 +127,16 @@ public class IntegrationWriterTests
             Product = "prime",
             Entity = "contracts",
             Op = "UNKNOWN",
-            Key = new Dictionary<string, object> { { "contract_id", 123 } }
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } }
         };
 
         // Act
         await writer.WriteAsync(message);
 
         // Assert
-        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<Dictionary<string, string>?>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<Dictionary<string, string>?>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -154,12 +151,12 @@ public class IntegrationWriterTests
             Product = "flex",
             Entity = "payments",
             Op = "INSERT",
-            Key = new Dictionary<string, object>
+            Key = new Dictionary<string, CdcField>
             {
-                { "payment_id", 456 },
-                { "account_id", 789 }
+                { "payment_id", new CdcField { Value = 456 } },
+                { "account_id", new CdcField { Value = 789 } }
             },
-            After = new Dictionary<string, object?> { { "payment_id", 456 }, { "account_id", 789 }, { "amount", 100.0 } }
+            After = new Dictionary<string, CdcField> { { "payment_id", new CdcField { Value = 456 } }, { "account_id", new CdcField { Value = 789 } }, { "amount", new CdcField { Value = 100.0 } } }
         };
 
         // Act
@@ -169,11 +166,10 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.InsertAsync(
             "flex",
             "payments",
-            It.IsAny<Dictionary<string, object?>>(),
-            It.Is<Dictionary<string, object>>(k =>
-                k["payment_id"]!.ToString() == "456" &&
-                k["account_id"]!.ToString() == "789"),
-            It.IsAny<Dictionary<string, string>?>(),
+            It.IsAny<Dictionary<string, CdcField>>(),
+            It.Is<Dictionary<string, CdcField>>(k =>
+                k["payment_id"].Value!.ToString() == "456" &&
+                k["account_id"].Value!.ToString() == "789"),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -190,8 +186,8 @@ public class IntegrationWriterTests
             Product = "flex",
             Entity = "contracts",
             Op = "INSERT",
-            Key = new Dictionary<string, object> { { "contract_id", 999 } },
-            After = new Dictionary<string, object?> { { "contract_id", 999 } }
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 999 } } },
+            After = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 999 } } }
         };
 
         // Act
@@ -201,9 +197,8 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.InsertAsync(
             "flex",
             "contracts",
-            It.IsAny<Dictionary<string, object?>>(),
-            It.IsAny<Dictionary<string, object>>(),
-            It.IsAny<Dictionary<string, string>?>(),
+            It.IsAny<Dictionary<string, CdcField>>(),
+            It.IsAny<Dictionary<string, CdcField>>(),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -220,8 +215,8 @@ public class IntegrationWriterTests
             Product = "legacy",
             Entity = "contracts",
             Op = "INSERT",
-            Key = new Dictionary<string, object> { { "contract_id", 777 } },
-            After = new Dictionary<string, object?> { { "contract_id", 777 } }
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 777 } } },
+            After = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 777 } } }
         };
 
         // Act
@@ -231,9 +226,8 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.InsertAsync(
             "legacy",
             "contracts",
-            It.IsAny<Dictionary<string, object?>>(),
-            It.IsAny<Dictionary<string, object>>(),
-            It.IsAny<Dictionary<string, string>?>(),
+            It.IsAny<Dictionary<string, CdcField>>(),
+            It.IsAny<Dictionary<string, CdcField>>(),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -250,9 +244,9 @@ public class IntegrationWriterTests
             Product = "prime",
             Entity = "accounts",
             Op = "UPDATE",
-            Key = new Dictionary<string, object> { { "account_id", 111 } },
-            Before = new Dictionary<string, object?> { { "account_id", 111 }, { "balance", 0.0 } },
-            After = new Dictionary<string, object?> { { "account_id", 111 }, { "balance", 500.0 } }
+            Key = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } } },
+            Before = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } }, { "balance", new CdcField { Value = 0.0 } } },
+            After = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } }, { "balance", new CdcField { Value = 500.0 } } }
         };
 
         // Act
@@ -262,9 +256,8 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.UpdateAsync(
             "prime",
             "accounts",
-            It.Is<Dictionary<string, object?>>(d => d["balance"] != null && d["balance"].ToString() == "500"),
-            It.IsAny<Dictionary<string, object>>(),
-            It.IsAny<Dictionary<string, string>?>(),
+            It.Is<Dictionary<string, CdcField>>(d => d["balance"].Value != null && d["balance"].Value!.ToString() == "500"),
+            It.IsAny<Dictionary<string, CdcField>>(),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -281,8 +274,8 @@ public class IntegrationWriterTests
             Product = "prime",
             Entity = "accounts",
             Op = "DELETE",
-            Key = new Dictionary<string, object> { { "account_id", 111 } },
-            Before = new Dictionary<string, object?> { { "account_id", 111 }, { "balance", 500.0 } }
+            Key = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } } },
+            Before = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } }, { "balance", new CdcField { Value = 500.0 } } }
         };
 
         // Act
@@ -292,11 +285,11 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.DeleteAsync(
             "prime",
             "accounts",
-            It.Is<Dictionary<string, object>>(k => k["account_id"]!.ToString() == "111"),
+            It.Is<Dictionary<string, CdcField>>(k => k["account_id"].Value!.ToString() == "111"),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
-        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<Dictionary<string, string>?>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, object?>>(), It.IsAny<Dictionary<string, object>>(), It.IsAny<Dictionary<string, string>?>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

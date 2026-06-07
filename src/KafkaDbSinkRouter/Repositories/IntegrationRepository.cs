@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Dapper;
 using Microsoft.Data.SqlClient;
+using Shared;
 
 namespace KafkaDbSinkRouter.Repositories;
 
@@ -27,7 +28,7 @@ public class IntegrationRepository : IIntegrationRepository
         _logger = logger;
     }
 
-    public async Task InsertAsync(string schema, string tableName, Dictionary<string, object?> data, Dictionary<string, object> key, Dictionary<string, string>? columnTypes, CancellationToken ct = default)
+    public async Task InsertAsync(string schema, string tableName, Dictionary<string, CdcField> data, Dictionary<string, CdcField> key, CancellationToken ct = default)
     {
         var fullTableName = $"[{schema}].[{tableName}]";
         
@@ -35,7 +36,7 @@ public class IntegrationRepository : IIntegrationRepository
 
         _logger.LogDebug("Inserting into {Schema}.{Table} with columns={Columns}", schema, tableName, string.Join(",", data.Keys));
         
-        var convertedData = ConvertValues(schema, tableName, data, columnTypes);
+        var convertedData = ConvertValues(schema, tableName, data);
         var convertedKey = ConvertKeyValues(key);
 
         _logger.LogDebug("Converted data: {ConvertedData}", string.Join(",", convertedData.Select(kvp => $"{kvp.Key}={kvp.Value}")));
@@ -63,13 +64,13 @@ public class IntegrationRepository : IIntegrationRepository
         _logger.LogDebug("Inserted {Schema}.{Table} with key={Key}", schema, tableName, string.Join(",", convertedKey));
     }
 
-    public async Task UpdateAsync(string schema, string tableName, Dictionary<string, object?> data, Dictionary<string, object> key, Dictionary<string, string>? columnTypes, CancellationToken ct = default)
+    public async Task UpdateAsync(string schema, string tableName, Dictionary<string, CdcField> data, Dictionary<string, CdcField> key, CancellationToken ct = default)
     {
         var fullTableName = $"[{schema}].[{tableName}]";
         
         if (data == null || data.Count == 0) return;
 
-        var convertedData = ConvertValues(schema, tableName, data, columnTypes);
+        var convertedData = ConvertValues(schema, tableName, data);
         var convertedKey = ConvertKeyValues(key);
 
         var columns = convertedData.Keys.ToList();
@@ -103,18 +104,18 @@ public class IntegrationRepository : IIntegrationRepository
     }
 
     /// <summary>
-    /// Конвертирует Dictionary<string, object?>, заменяя JsonElement на их фактические значения.
-    /// Dapper не может работать с JsonElement как с параметром SQL.
-    /// Для datetime-колонок использует columnTypes из CdcMessage для точного определения типа.
+    /// Конвертирует Dictionary<string, CdcField>, извлекая Value из каждого CdcField.
+    /// Для datetime-колонок использует CdcField.Type для точного определения типа.
     /// </summary>
-    private Dictionary<string, object?> ConvertValues(string schema, string table, Dictionary<string, object?> source, Dictionary<string, string>? columnTypes)
+    private Dictionary<string, object?> ConvertValues(string schema, string table, Dictionary<string, CdcField> source)
     {
         var result = new Dictionary<string, object?>(source.Count);
         foreach (var kvp in source)
         {
             try
             {
-                result[kvp.Key] = ConvertValue(kvp.Value, schema, table, kvp.Key, columnTypes);
+                var field = kvp.Value;
+                result[kvp.Key] = ConvertValue(field?.Value, schema, table, kvp.Key, field?.Type);
             }
             catch (Exception ex)
             {
@@ -126,15 +127,15 @@ public class IntegrationRepository : IIntegrationRepository
     }
 
     /// <summary>
-    /// Конвертирует значения ключевых полей, убирая JsonElement.
+    /// Конвертирует значения ключевых полей, извлекая Value из CdcField.
     /// Ключи не имеют columnTypes — они всегда строки или числа.
     /// </summary>
-    private Dictionary<string, object> ConvertKeyValues(Dictionary<string, object> source)
+    private Dictionary<string, object> ConvertKeyValues(Dictionary<string, CdcField> source)
     {
         var result = new Dictionary<string, object>(source.Count);
         foreach (var kvp in source)
         {
-            result[kvp.Key] = ConvertValue(kvp.Value, null, null, kvp.Key, null) ?? throw new InvalidOperationException(
+            result[kvp.Key] = ConvertValue(kvp.Value?.Value, null, null, kvp.Key, null) ?? throw new InvalidOperationException(
                 $"Key value cannot be null for key: {kvp.Key}");
         }
         return result;
@@ -142,13 +143,13 @@ public class IntegrationRepository : IIntegrationRepository
 
     /// <summary>
     /// Рекурсивно конвертирует JsonElement в фактическое значение.
-    /// Для строк проверяет через columnTypes, нужно ли парсить как datetime.
+    /// Для строк проверяет через pgType, нужно ли парсить как datetime.
     /// </summary>
-    private object? ConvertValue(object? value, string? schema, string? table, string? column, Dictionary<string, string>? columnTypes)
+    private object? ConvertValue(object? value, string? schema, string? table, string? column, string? pgType)
     {
         if (value is JsonElement jsonElement)
         {
-            return ExtractJsonValue(jsonElement, schema, table, column, columnTypes);
+            return ExtractJsonValue(jsonElement, schema, table, column, pgType);
         }
         
         return value;
@@ -156,13 +157,13 @@ public class IntegrationRepository : IIntegrationRepository
 
     /// <summary>
     /// Извлекает фактическое значение из JsonElement в зависимости от его типа.
-    /// Для строковых значений проверяет через columnTypes, является ли колонка datetime.
+    /// Для строковых значений проверяет через pgType, является ли колонка datetime.
     /// </summary>
-    private object ExtractJsonValue(JsonElement element, string? schema, string? table, string? column, Dictionary<string, string>? columnTypes)
+    private object ExtractJsonValue(JsonElement element, string? schema, string? table, string? column, string? pgType)
     {
         return element.ValueKind switch
         {
-            JsonValueKind.String => ConvertJsonString(element.GetString() ?? "", schema, table, column, columnTypes),
+            JsonValueKind.String => ConvertJsonString(element.GetString() ?? "", schema, table, column, pgType),
             JsonValueKind.Number => element.TryGetInt64(out var longVal) ? (object)longVal : element.GetDouble(),
             JsonValueKind.True => true,
             JsonValueKind.False => false,
@@ -176,19 +177,13 @@ public class IntegrationRepository : IIntegrationRepository
 
     /// <summary>
     /// Конвертирует строковое значение из JSON.
-    /// Если колонка определена как datetime через columnTypes — парсит дату.
+    /// Если pgType определён как datetime — парсит дату.
     /// Иначе возвращает строку как есть.
     /// </summary>
-    private object ConvertJsonString(string value, string? schema, string? table, string? column, Dictionary<string, string>? columnTypes)
+    private object ConvertJsonString(string value, string? schema, string? table, string? column, string? pgType)
     {
-        // Если нет информации о колонке или columnTypes — возвращаем строку
-        if (column == null || columnTypes == null)
-        {
-            return value;
-        }
-
-        // Проверяем тип колонки из PostgreSQL pgoutput
-        if (!columnTypes.TryGetValue(column, out var pgType) || !IsDateTimeType(pgType))
+        // Если нет информации о типе колонки — возвращаем строку
+        if (pgType == null || !IsDateTimeType(pgType))
         {
             return value;
         }
@@ -333,11 +328,11 @@ public class IntegrationRepository : IIntegrationRepository
         return result;
     }
 
-    public async Task DeleteAsync(string schema, string tableName, Dictionary<string, object> key, CancellationToken ct = default)
+    public async Task DeleteAsync(string schema, string tableName, Dictionary<string, CdcField> key, CancellationToken ct = default)
     {
         var fullTableName = $"[{schema}].[{tableName}]";
         
-        // Конвертируем ключи, убирая JsonElement
+        // Конвертируем ключи, извлекая Value из CdcField
         var convertedKey = ConvertKeyValues(key);
 
         var keyConditions = convertedKey.Keys.Select(k => $"[{k}] = @{k}");

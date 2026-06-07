@@ -190,12 +190,12 @@ public class WalReaderParsingTests
             Product = "prime",
             Table = "contracts",
             Op = "INSERT",
-            Key = new Dictionary<string, object> { { "contract_id", 123 } },
-            After = new Dictionary<string, object?>
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            After = new Dictionary<string, CdcField>
             {
-                { "contract_id", 123 },
-                { "product_code", "Prime.Family" },
-                { "status", "active" }
+                { "contract_id", new CdcField { Value = 123 } },
+                { "product_code", new CdcField { Value = "Prime.Family" } },
+                { "status", new CdcField { Value = "active" } }
             },
             TsMs = 1715012345678
         };
@@ -218,8 +218,8 @@ public class WalReaderParsingTests
             ""product"": ""prime"",
             ""entity"": ""contracts"",
             ""op"": ""INSERT"",
-            ""key"": {""contract_id"": 123},
-            ""after"": {""contract_id"": 123, ""product_code"": ""Prime.Family""},
+            ""key"": {""contract_id"": {""value"": 123}},
+            ""after"": {""contract_id"": {""value"": 123}, ""product_code"": {""value"": ""Prime.Family""}},
             ""ts_ms"": 1715012345678
         }";
 
@@ -230,7 +230,7 @@ public class WalReaderParsingTests
         Assert.Equal("prime", message.Product);
         Assert.Equal("contracts", message.Table);
         Assert.Equal("INSERT", message.Op);
-        Assert.Equal("123", message.Key["contract_id"].ToString());
+        Assert.Equal("123", message.Key["contract_id"]?.Value?.ToString());
         Assert.Equal(1715012345678, message.TsMs);
     }
 
@@ -242,9 +242,9 @@ public class WalReaderParsingTests
             ""product"": ""prime"",
             ""entity"": ""payments"",
             ""op"": ""UPDATE"",
-            ""key"": {""payment_id"": 456},
-            ""before"": {""payment_id"": 456, ""amount"": 100.0},
-            ""after"": {""payment_id"": 456, ""amount"": 200.0, ""notes"": null},
+            ""key"": {""payment_id"": {""value"": 456}},
+            ""before"": {""payment_id"": {""value"": 456}, ""amount"": {""value"": 100.0}},
+            ""after"": {""payment_id"": {""value"": 456}, ""amount"": {""value"": 200.0}, ""notes"": {""value"": null}},
             ""ts_ms"": 1715012345678
         }";
 
@@ -254,8 +254,8 @@ public class WalReaderParsingTests
         // Assert
         Assert.NotNull(message.Before);
         Assert.NotNull(message.After);
-        Assert.Equal("200.0", message.After!["amount"]?.ToString());
-        Assert.Null(message.After!["notes"]);
+        Assert.Equal("200", message.After!["amount"]?.Value?.ToString());
+        Assert.Null(message.After!["notes"]?.Value);
     }
 
     [Fact]
@@ -267,9 +267,17 @@ public class WalReaderParsingTests
             Product = "prime",
             Table = "accounts",
             Op = "UPDATE",
-            Key = new Dictionary<string, object> { { "account_id", 999 } },
-            Before = new Dictionary<string, object?> { { "account_id", 999 }, { "status", "inactive" } },
-            After = new Dictionary<string, object?> { { "account_id", 999 }, { "status", "active" } },
+            Key = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 999 } } },
+            Before = new Dictionary<string, CdcField>
+            {
+                { "account_id", new CdcField { Value = 999 } },
+                { "status", new CdcField { Value = "inactive" } }
+            },
+            After = new Dictionary<string, CdcField>
+            {
+                { "account_id", new CdcField { Value = 999 } },
+                { "status", new CdcField { Value = "active" } }
+            },
             TsMs = 1715012345678
         };
 
@@ -323,8 +331,8 @@ public class WalReaderParsingTests
             ""product"": ""prime"",
             ""entity"": ""payments"",
             ""op"": ""INSERT"",
-            ""key"": {""payment_id"": 123, ""account_id"": 456},
-            ""after"": {""payment_id"": 123, ""account_id"": 456, ""amount"": 500.75},
+            ""key"": {""payment_id"": {""value"": 123}, ""account_id"": {""value"": 456}},
+            ""after"": {""payment_id"": {""value"": 123}, ""account_id"": {""value"": 456}, ""amount"": {""value"": 500.75}},
             ""ts_ms"": 1715012345678
         }";
 
@@ -333,8 +341,8 @@ public class WalReaderParsingTests
 
         // Assert
         Assert.Equal(2, message.Key.Count);
-        Assert.Equal("123", message.Key["payment_id"].ToString());
-        Assert.Equal("456", message.Key["account_id"].ToString());
+        Assert.Equal("123", message.Key["payment_id"]?.Value?.ToString());
+        Assert.Equal("456", message.Key["account_id"]?.Value?.ToString());
     }
 
     [Fact]

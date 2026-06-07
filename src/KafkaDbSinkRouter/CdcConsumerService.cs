@@ -105,8 +105,8 @@ public class CdcConsumerService : BackgroundService
             {
                 foreach (var kvp in cdcMessage.After)
                 {
-                    _logger.LogDebug("After field: {Key} = {Value} (type={Type})",
-                        kvp.Key, kvp.Value, kvp.Value?.GetType().Name ?? "null");
+                    _logger.LogDebug("After field: {Key} = {Value} (pg_type={PgType})",
+                        kvp.Key, kvp.Value?.Value, kvp.Value?.Type ?? "null");
                 }
             }
 

@@ -58,7 +58,7 @@ public class IntegrationWriter
         var data = message.After ?? message.Before;
         if (data == null || data.Count == 0) return;
 
-        await _repository.InsertAsync(message.Product, message.Entity, data, message.Key, message.ColumnTypes, ct);
+        await _repository.InsertAsync(message.Product, message.Entity, data, message.Key, ct);
     }
 
     private async Task UpdateAsync(CdcMessage message, CancellationToken ct)
@@ -66,7 +66,7 @@ public class IntegrationWriter
         var data = message.After ?? message.Before;
         if (data == null || data.Count == 0) return;
 
-        await _repository.UpdateAsync(message.Product, message.Entity, data, message.Key, message.ColumnTypes, ct);
+        await _repository.UpdateAsync(message.Product, message.Entity, data, message.Key, ct);
     }
 
     private async Task DeleteAsync(CdcMessage message, CancellationToken ct)
@@ -76,7 +76,7 @@ public class IntegrationWriter
 
     private void LogSync(CdcMessage message)
     {
-        var entityKey = string.Join(",", message.Key.Select(kvp => $"{kvp.Key}={kvp.Value}"));
+        var entityKey = string.Join(",", message.Key.Select(kvp => $"{kvp.Key}={kvp.Value?.Value}"));
         
         _logger.LogInformation(
             "CDC synced: product={Product} entity={Entity} key={EntityKey} op={Op}",

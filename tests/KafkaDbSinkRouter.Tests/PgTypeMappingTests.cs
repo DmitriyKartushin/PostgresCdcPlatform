@@ -143,17 +143,12 @@ public class PgTypeMappingTests
     public void ConvertJsonString_WhenColumnIsDateTime_ParsesTimestamp()
     {
         // Arrange
-        var columnTypes = new Dictionary<string, string>
-        {
-            { "created_at", "timestamp with time zone" }
-        };
-
         var method = GetConvertJsonStringMethod();
         var repo = CreateRepository();
 
         // Act
         var result = method.Invoke(repo,
-            ["2026-06-01 16:05:00.123456+03", "prime", "contracts", "created_at", columnTypes])!;
+            ["2026-06-01 16:05:00.123456+03", "prime", "contracts", "created_at", "timestamp with time zone"])!;
 
         // Assert
         // Метод возвращает object, внутри которого DateTime (UTC, т.к. AdjustToUniversal)
@@ -171,24 +166,19 @@ public class PgTypeMappingTests
     public void ConvertJsonString_WhenColumnIsNotDateTime_ReturnsString()
     {
         // Arrange
-        var columnTypes = new Dictionary<string, string>
-        {
-            { "product_code", "text" }
-        };
-
         var method = GetConvertJsonStringMethod();
         var repo = CreateRepository();
 
         // Act
         var result = (string)method.Invoke(repo,
-            ["ART-123", "prime", "contracts", "product_code", columnTypes])!;
+            ["ART-123", "prime", "contracts", "product_code", "text"])!;
 
         // Assert
         Assert.Equal("ART-123", result);
     }
 
     [Fact]
-    public void ConvertJsonString_WhenColumnTypesIsNull_ReturnsString()
+    public void ConvertJsonString_WhenPgTypeIsNull_ReturnsString()
     {
         // Arrange
         var method = GetConvertJsonStringMethod();
@@ -203,20 +193,15 @@ public class PgTypeMappingTests
     }
 
     [Fact]
-    public void ConvertJsonString_WhenColumnNotFoundInTypes_ReturnsString()
+    public void ConvertJsonString_WhenColumnIsNotInDateTimeTypes_ReturnsString()
     {
         // Arrange
-        var columnTypes = new Dictionary<string, string>
-        {
-            { "updated_at", "timestamp with time zone" }
-        };
-
         var method = GetConvertJsonStringMethod();
         var repo = CreateRepository();
 
         // Act
         var result = (string)method.Invoke(repo,
-            ["2026-06-01 16:05:00", "prime", "contracts", "created_at", columnTypes])!;
+            ["2026-06-01 16:05:00", "prime", "contracts", "created_at", "integer"])!;
 
         // Assert
         Assert.Equal("2026-06-01 16:05:00", result);
@@ -226,17 +211,12 @@ public class PgTypeMappingTests
     public void ConvertJsonString_WhenColumnIsNull_ReturnsString()
     {
         // Arrange
-        var columnTypes = new Dictionary<string, string>
-        {
-            { "created_at", "timestamp with time zone" }
-        };
-
         var method = GetConvertJsonStringMethod();
         var repo = CreateRepository();
 
         // Act
         var result = (string)method.Invoke(repo,
-            ["2026-06-01 16:05:00", "prime", "contracts", null, columnTypes])!;
+            ["2026-06-01 16:05:00", "prime", "contracts", null, "timestamp with time zone"])!;
 
         // Assert
         Assert.Equal("2026-06-01 16:05:00", result);
@@ -246,17 +226,12 @@ public class PgTypeMappingTests
     public void ConvertJsonString_WhenParsingFails_ReturnsOriginalString()
     {
         // Arrange
-        var columnTypes = new Dictionary<string, string>
-        {
-            { "created_at", "timestamp with time zone" }
-        };
-
         var method = GetConvertJsonStringMethod();
         var repo = CreateRepository();
 
         // Act: невалидная дата для datetime колонки
         var result = (string)method.Invoke(repo,
-            ["not-a-date", "prime", "contracts", "created_at", columnTypes])!;
+            ["not-a-date", "prime", "contracts", "created_at", "timestamp with time zone"])!;
 
         // Assert: возвращает исходную строку (с warning-логированием)
         Assert.Equal("not-a-date", result);

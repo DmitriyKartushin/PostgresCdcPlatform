@@ -90,7 +90,7 @@ public sealed class WalReader : IAsyncDisposable
         if (mapping == null)
             return;
 
-        var (after, columnTypes) = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
+        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
         var cdc = new CdcMessage
         {
@@ -100,7 +100,6 @@ public sealed class WalReader : IAsyncDisposable
             Key = ExtractKey(mapping, after),
             Before = null,
             After = after,
-            ColumnTypes = columnTypes,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -119,7 +118,7 @@ public sealed class WalReader : IAsyncDisposable
         if (mapping == null)
             return;
 
-        var (after, columnTypes) = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
+        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
 
         var cdc = new CdcMessage
         {
@@ -129,7 +128,6 @@ public sealed class WalReader : IAsyncDisposable
             Key = ExtractKey(mapping, after),
             Before = null,
             After = after,
-            ColumnTypes = columnTypes,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -156,28 +154,35 @@ public sealed class WalReader : IAsyncDisposable
         //   - FullDeleteMessage — содержит OldRow (полная строка до удаления)
         //   - KeyDeleteMessage  — содержит Key (только значения ключевых колонок)
         //   - DeleteMessage     — базовый класс, без данных (если REPLICA IDENTITY = NOTHING)
-        Dictionary<string, object?> key;
-        Dictionary<string, object?>? before;
-        Dictionary<string, string>? columnTypes;
+        Dictionary<string, CdcField> key;
+        Dictionary<string, CdcField>? before;
 
         switch (msg)
         {
             case FullDeleteMessage full:
-                (before, columnTypes) = await ExtractRowAsync(rel, full.OldRow, ct, mapping.Exclude);
+                before = await ExtractRowAsync(rel, full.OldRow, ct, mapping.Exclude);
                 key = ExtractKey(mapping, before);
                 break;
 
             case KeyDeleteMessage keyMsg:
                 // KeyDeleteMessage.Key — это ReplicationTuple, из которого нужно извлечь значения
                 before = null;
-                columnTypes = null;
-                key = new Dictionary<string, object?>();
+                key = new Dictionary<string, CdcField>();
                 var keyIndex = 0;
                 await foreach (var value in keyMsg.Key.WithCancellation(ct))
                 {
                     var col = rel.Columns[keyIndex];
                     if (mapping.Key.Contains(col.ColumnName))
-                        key[col.ColumnName] = await value.Get<string?>();
+                    {
+                        var typeName = PgTypeNames.TryGetValue(col.DataTypeId, out var name)
+                            ? name
+                            : $"unknown-oid-{col.DataTypeId}";
+                        key[col.ColumnName] = new CdcField
+                        {
+                            Value = await value.Get<string?>(),
+                            Type = typeName
+                        };
+                    }
                     keyIndex++;
                 }
                 break;
@@ -196,7 +201,6 @@ public sealed class WalReader : IAsyncDisposable
             Key = key,
             Before = before,
             After = null,
-            ColumnTypes = columnTypes,
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -239,14 +243,13 @@ public sealed class WalReader : IAsyncDisposable
         { 114, "json" },
     };
 
-    private static async Task<(Dictionary<string, object?> Data, Dictionary<string, string> ColumnTypes)> ExtractRowAsync(
+    private static async Task<Dictionary<string, CdcField>> ExtractRowAsync(
         RelationMessage rel,
         ReplicationTuple tuple,
         CancellationToken ct,
         List<string> excludeColumns)
     {
-        var dict = new Dictionary<string, object?>();
-        var columnTypes = new Dictionary<string, string>();
+        var result = new Dictionary<string, CdcField>();
         var index = 0;
 
         await foreach (var value in tuple.WithCancellation(ct))
@@ -262,26 +265,27 @@ public sealed class WalReader : IAsyncDisposable
             
             // ВАЖНО: value.Get<string?>() возвращает ValueTask<string?>, который нужно await'ить
             // Без await ValueTask сериализуется как объект с свойствами IsCanceled, IsCompleted и т.д.
-            dict[col.ColumnName] = await value.Get<string?>();
-            
-            // Сохраняем тип колонки из pgoutput RelationMessage
-            // DataTypeId — OID типа PostgreSQL, маппим в человекочитаемое имя
             var typeName = PgTypeNames.TryGetValue(col.DataTypeId, out var name)
                 ? name
                 : $"unknown-oid-{col.DataTypeId}";
-            columnTypes[col.ColumnName] = typeName;
+
+            result[col.ColumnName] = new CdcField
+            {
+                Value = await value.Get<string?>(),
+                Type = typeName
+            };
             
             index++;
         }
 
-        return (dict, columnTypes);
+        return result;
     }
 
-    private static Dictionary<string, object?> ExtractKey(
+    private static Dictionary<string, CdcField> ExtractKey(
         TableMapping mapping,
-        Dictionary<string, object?> row)
+        Dictionary<string, CdcField> row)
     {
-        var key = new Dictionary<string, object?>();
+        var key = new Dictionary<string, CdcField>();
 
         foreach (var k in mapping.Key)
         {

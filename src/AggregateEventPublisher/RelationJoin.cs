@@ -1,11 +1,9 @@
-using Npgsql;
+﻿using Npgsql;
+using Shared;
 using YamlDotNet.Serialization;
 
 namespace AggregateEventPublisher;
 
-/// <summary>
-/// Описание JOIN для построения SQL-запроса.
-/// </summary>
 public class RelationJoin
 {
     public string Table { get; set; } = string.Empty;
@@ -14,33 +12,14 @@ public class RelationJoin
     public string? Where { get; set; }
 }
 
-/// <summary>
-/// Конфигурация relations для конкретной таблицы.
-/// </summary>
 public class RelationEntry
 {
-    /// <summary>
-    /// Целевая колонка, значение которой нужно найти (например, "contract_id", "policy_id").
-    /// Может быть с алиасом таблицы: "contracts.contract_id" или просто "contract_id".
-    /// </summary>
     [YamlMember(Alias = "contract_id_column")]
     public string TargetColumn { get; set; } = string.Empty;
-
-    /// <summary>
-    /// Колонка первичного ключа в исходной таблице.
-    /// </summary>
     public string PkColumn { get; set; } = string.Empty;
-
-    /// <summary>
-    /// Список JOIN'ов для построения запроса.
-    /// </summary>
     public List<RelationJoin> Joins { get; set; } = new();
 }
 
-/// <summary>
-/// Сервис для поиска contract_id через SQL-запросы с JOIN'ами.
-/// Для каждой таблицы используется один запрос, который возвращает contract_id.
-/// </summary>
 public class RelationsLookup : IRelationsLookup
 {
     private readonly Dictionary<string, RelationEntry> _relations;
@@ -60,18 +39,9 @@ public class RelationsLookup : IRelationsLookup
         _logger = logger;
     }
 
-    /// <summary>
-    /// Находит целевой ID для данной записи, выполняя SQL-запрос с JOIN'ами.
-    /// Если целевая колонка уже присутствует в currentRow — возвращает без SQL-запроса.
-    /// </summary>
-    /// <param name="entity">Имя таблицы (например, "payments")</param>
-    /// <param name="currentRow">Данные записи из CDC-сообщения</param>
-    /// <param name="targetColumn">Целевая колонка (например, "contract_id", "policy_id")</param>
-    /// <param name="cancellationToken">Токен отмены</param>
-    /// <returns>Значение целевого ID или null, если не найден</returns>
     public virtual async Task<object?> LookupIdAsync(
         string entity,
-        Dictionary<string, object?> currentRow,
+        Dictionary<string, CdcField> currentRow,
         string targetColumn,
         CancellationToken cancellationToken = default)
     {
@@ -81,24 +51,21 @@ public class RelationsLookup : IRelationsLookup
             return null;
         }
 
-        // Оптимизация: если целевая колонка уже есть в currentRow — возвращаем без SQL
         var columnName = ExtractColumnName(targetColumn);
-        if (columnName != null && currentRow.TryGetValue(columnName, out var existingValue) && existingValue != null)
+        if (columnName != null && currentRow.TryGetValue(columnName, out var existingField) && existingField?.Value != null)
         {
             _logger.LogDebug("{TargetColumn}={Value} already present in row for entity={Entity}, skipping SQL lookup",
-                targetColumn, existingValue, entity);
-            return existingValue;
+                targetColumn, existingField.Value, entity);
+            return existingField.Value;
         }
 
-        // Извлекаем значение первичного ключа из строки
-        var pkValue = currentRow.GetValueOrDefault(relationConfig.PkColumn);
-        if (pkValue == null)
+        if (!currentRow.TryGetValue(relationConfig.PkColumn, out var pkField) || pkField?.Value == null)
         {
             _logger.LogWarning("PK column {PkColumn} not found in entity {Entity}", relationConfig.PkColumn, entity);
             return null;
         }
+        var pkValue = pkField.Value;
 
-        // Строим SQL-запрос
         var sql = BuildSql(entity, relationConfig);
 
         try
@@ -123,11 +90,6 @@ public class RelationsLookup : IRelationsLookup
         }
     }
 
-    /// <summary>
-    /// Извлекает имя колонки из составного имени.
-    /// "contract_id" → "contract_id"
-    /// "contracts.contract_id" → "contract_id"
-    /// </summary>
     private static string? ExtractColumnName(string columnName)
     {
         if (string.IsNullOrEmpty(columnName))
@@ -137,25 +99,17 @@ public class RelationsLookup : IRelationsLookup
         return dotIndex >= 0 ? columnName[(dotIndex + 1)..] : columnName;
     }
 
-    /// <summary>
-    /// Строит SQL-запрос из конфигурации relations.
-    /// </summary>
     private string BuildSql(string entity, RelationEntry config)
     {
-        // Определяем SELECT колонку
         var selectColumn = ResolveColumnName(config.TargetColumn);
-
-        // FROM всегда — schema.entity (таблица, где произошло изменение)
         var fromClause = $"{_schema}.{entity}";
 
-        // Если нет JOIN'ов — простой запрос
         if (config.Joins.Count == 0)
         {
             var whereColumn = $"{entity}.{config.PkColumn}";
             return $"SELECT {selectColumn} FROM {fromClause} WHERE {whereColumn} = @id";
         }
 
-        // Строим JOIN'ы
         var joinClauses = new List<string>();
         string? whereClause = null;
 
@@ -168,13 +122,10 @@ public class RelationsLookup : IRelationsLookup
             var onCondition = ResolveCondition(join.On);
             joinClauses.Add($"JOIN {joinTable} ON {onCondition}");
 
-            // Если у JOIN есть Where — используем его как WHERE
             if (!string.IsNullOrEmpty(join.Where))
                 whereClause = ResolveCondition(join.Where);
         }
 
-        // Если WHERE не задан ни в одном JOIN — используем условие из первого JOIN.On
-        // с заменой {id} на @id
         if (whereClause == null)
         {
             whereClause = ResolveCondition(config.Joins[0].On)
@@ -182,7 +133,6 @@ public class RelationsLookup : IRelationsLookup
         }
         else
         {
-            // Заменяем плейсхолдер {id} на @id в WHERE
             whereClause = whereClause.Replace("{id}", "@id");
         }
 
@@ -194,15 +144,11 @@ public class RelationsLookup : IRelationsLookup
         return sql;
     }
 
-    /// <summary>
-    /// Разрешает колонку, подставляя schema если нужно.
-    /// </summary>
     private string ResolveColumnName(string columnName)
     {
         if (columnName.Contains('.'))
         {
             var parts = columnName.Split('.');
-            // Если это alias (однобуквенный) — не добавляем schema
             if (parts[0].Length <= 2)
                 return columnName;
             return $"{_schema}.{parts[0]}.{parts[1]}";
@@ -210,14 +156,8 @@ public class RelationsLookup : IRelationsLookup
         return $"{_schema}.{columnName}";
     }
 
-    /// <summary>
-    /// Разрешает условие (ON/WHERE), подставляя schema.
-    /// </summary>
     private string ResolveCondition(string condition)
     {
-        // Условия в JOIN'ах уже содержат корректные имена с алисами (a.account_id = payments.account_id).
-        // Единственное, что нужно — заменить плейсхолдер {id} на @id.
-        // Schema не добавляем, т.к. таблицы в JOIN уже указаны с schema в BuildSql.
         return condition.Replace("{id}", "@id");
     }
 }

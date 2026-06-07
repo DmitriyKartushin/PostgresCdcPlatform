@@ -1,26 +1,22 @@
-using System.Threading;
-using System.Threading.Tasks;
+using Shared;
 
 namespace AggregateEventPublisher;
 
 /// <summary>
-/// Сервис для поиска целевого ID (например, contract_id, policy_id)
-/// через SQL-запросы с JOIN'ами.
+/// Поиск связанных ID через SQL-запросы с JOIN'ами.
 /// </summary>
 public interface IRelationsLookup
 {
     /// <summary>
-    /// Находит целевой ID для данной записи, выполняя SQL-запрос с JOIN'ами.
-    /// Если целевая колонка уже присутствует в currentRow — возвращает без SQL.
+    /// Ищет aggregateId для указанной сущности.
     /// </summary>
-    /// <param name="entity">Имя таблицы (например, "payments")</param>
-    /// <param name="currentRow">Данные записи из CDC-сообщения</param>
-    /// <param name="targetColumn">Целевая колонка (например, "contract_id", "policy_id")</param>
-    /// <param name="cancellationToken">Токен отмены</param>
-    /// <returns>Значение целевого ID или null, если не найден</returns>
+    /// <param name="entity">Имя сущности (таблицы).</param>
+    /// <param name="currentRow">Текущая строка данных из CDC-события (поля с типами).</param>
+    /// <param name="aggregateIdColumn">Целевая колонка для поиска.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
     Task<object?> LookupIdAsync(
         string entity,
-        Dictionary<string, object?> currentRow,
-        string targetColumn,
+        Dictionary<string, CdcField> currentRow,
+        string aggregateIdColumn,
         CancellationToken cancellationToken = default);
 }

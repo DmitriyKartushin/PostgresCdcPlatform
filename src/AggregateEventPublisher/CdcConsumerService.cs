@@ -1,8 +1,5 @@
-using System.Collections.Generic;
 using System.Text.Json;
-using System.Threading.Tasks;
 using Confluent.Kafka;
-using Microsoft.Extensions.Logging;
 using Shared;
 
 namespace AggregateEventPublisher;
@@ -140,7 +137,7 @@ public class CdcConsumerService : BackgroundService
                 EventType = cdcMessage.Op,
                 SourceEntity = cdcMessage.Entity,
                 SourceOp = cdcMessage.Op,
-                Data = currentRow,
+                Data = currentRow.ToDictionary(kvp => kvp.Key, kvp => kvp.Value?.Value),
                 TsMs = cdcMessage.TsMs
             };
 
