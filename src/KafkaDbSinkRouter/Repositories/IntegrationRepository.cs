@@ -34,6 +34,12 @@ public class IntegrationRepository : IIntegrationRepository
         var columnList = string.Join(", ", columns.Select(c => $"[{c}]"));
         var paramList = string.Join(", ", columns.Select(c => $"@{c}"));
 
+        // Формируем условие WHERE NOT EXISTS по ключевым колонкам
+        // Например, для contracts: WHERE [contract_id] = @contract_id
+        var keyColumns = convertedKey.Keys.ToList();
+        var keyCondition = keyColumns.Select(k => $"[{k}] = @{k}");
+        var keyConditionStr = string.Join(" AND ", keyCondition);
+
         using var conn = new SqlConnection(_connectionString);
         await conn.OpenAsync(ct);
 
@@ -45,8 +51,20 @@ public class IntegrationRepository : IIntegrationRepository
                 kvp.Key, paramValue, paramValue?.GetType().Name ?? "DBNull");
             parameters.Add(kvp.Key, paramValue);
         }
+        // Добавляем параметры из key для WHERE NOT EXISTS
+        foreach (var kvp in convertedKey)
+        {
+            parameters.Add(kvp.Key, kvp.Value ?? DBNull.Value);
+        }
 
-        var sql = $"INSERT INTO {fullTableName} ({columnList}) VALUES ({paramList})";
+        // INSERT с защитой от дубликатов: если запись с таким ключом уже существует — пропускаем
+        var sql = $@"
+            INSERT INTO {fullTableName} ({columnList})
+            SELECT {paramList}
+            WHERE NOT EXISTS (
+                SELECT 1 FROM {fullTableName}
+                WHERE {keyConditionStr}
+            )";
         _logger.LogDebug("Executing SQL: {Sql}", sql);
         await conn.ExecuteAsync(sql, parameters);
         
