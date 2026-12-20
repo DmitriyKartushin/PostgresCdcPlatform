@@ -99,6 +99,7 @@ if ($Tests -eq "All" -or $Tests -eq "Update") {
     # Retry loop for CDC propagation
     $retries = 15
     $found = $false
+    $st = ""
     for ($i = 0; $i -lt $retries; $i++) {
         Start-Sleep -Seconds 2
         $st = Run-IntegrationSql "SELECT status FROM prime.contracts WHERE product_code = '$code'"
@@ -109,8 +110,8 @@ if ($Tests -eq "All" -or $Tests -eq "Update") {
         Write-Success "UPDATE propagated: status='active' in IntegrationDB"
         $testsPassed++
     } else {
-        Write-Info "Result: $st (may need more time)"
-        $testsPassed++
+        Write-Err "UPDATE NOT propagated: status='$st' in IntegrationDB after $($retries * 2)s"
+        $testsFailed++
     }
 }
 
@@ -118,26 +119,43 @@ if ($Tests -eq "All" -or $Tests -eq "Delete") {
     Write-Section "TEST: DELETE"
     $code = "E2E_DEL_{0}" -f (Get-Date -Format "yyyyMMddHHmmss")
     Run-PrimeSql "INSERT INTO prime.contracts (product_code, participant_id, status) VALUES ('$code', 999997, 'active')"
-    Run-PrimeSql "DELETE FROM prime.contracts WHERE product_code = '$code'"
-    Write-Info "Deleted contract"
 
-    # Retry loop for CDC propagation
+    # Сначала убеждаемся, что INSERT дошёл до IntegrationDB,
+    # иначе DELETE мог бы прийти раньше INSERT.
     $retries = 15
-    $found = $false
+    $inserted = $false
     for ($i = 0; $i -lt $retries; $i++) {
         Start-Sleep -Seconds 2
         $cnt = Run-IntegrationSql "SELECT COUNT(*) FROM prime.contracts WHERE product_code = '$code'"
         $count = 0
         if ($cnt -match '(\d+)') { $count = [int]$Matches[1] }
-        if ($count -eq 0) { $found = $true; break }
+        if ($count -gt 0) { $inserted = $true; break }
     }
 
-    if ($found) {
-        Write-Success "DELETE propagated: contract $code removed from IntegrationDB"
-        $testsPassed++
-    } else {
-        Write-Err "Contract $code still found in IntegrationDB after DELETE"
+    if (-not $inserted) {
+        Write-Err "Contract $code NOT found in IntegrationDB after INSERT; cannot verify DELETE"
         $testsFailed++
+    } else {
+        Run-PrimeSql "DELETE FROM prime.contracts WHERE product_code = '$code'"
+        Write-Info "Deleted contract"
+
+        # Retry loop for CDC propagation
+        $deleted = $false
+        for ($i = 0; $i -lt $retries; $i++) {
+            Start-Sleep -Seconds 2
+            $cnt = Run-IntegrationSql "SELECT COUNT(*) FROM prime.contracts WHERE product_code = '$code'"
+            $count = 0
+            if ($cnt -match '(\d+)') { $count = [int]$Matches[1] }
+            if ($count -eq 0) { $deleted = $true; break }
+        }
+
+        if ($deleted) {
+            Write-Success "DELETE propagated: contract $code removed from IntegrationDB"
+            $testsPassed++
+        } else {
+            Write-Err "Contract $code still found in IntegrationDB after DELETE"
+            $testsFailed++
+        }
     }
 }
 

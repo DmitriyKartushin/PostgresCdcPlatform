@@ -83,6 +83,9 @@ services:
         echo 'Applying schema and tables from 01-init.sql...'
         /opt/mssql-tools18/bin/sqlcmd -S integration-db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b \
           -d integration -i /scripts/01-init.sql
+        echo 'Applying deduplication schema from 02-processed-messages.sql...'
+        /opt/mssql-tools18/bin/sqlcmd -S integration-db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b \
+          -d integration -i /scripts/02-processed-messages.sql
         echo 'Init completed successfully'
     volumes:
       - ./db/init/integration:/scripts:ro
@@ -91,7 +94,9 @@ services:
     restart: "no"
 
   # ============================================
-  # Kafka (KRaft mode — Zookeeper not required, but kept for compatibility)
+  # Kafka (KRaft mode)
+  # Брокер работает в KRaft-режиме (broker + controller в одном процессе).
+  # Zookeeper оставлен для совместимости со старыми инструментами и не используется брокером.
   # ============================================
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.14
@@ -121,7 +126,7 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
     volumes:
@@ -148,7 +153,7 @@ services:
       - -ec
       - |
         echo 'Creating CDC topics...'
-        for t in prime.cdc flex.cdc legacy.cdc; do
+        for t in prime.cdc flex.cdc legacy.cdc contract.events prime.cdc.dlq; do
           kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists \
             --topic "$$t" --partitions 3 --replication-factor 1
         done

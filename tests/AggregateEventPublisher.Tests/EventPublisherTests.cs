@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace AggregateEventPublisher.Tests;
 
 public class EventPublisherTests
@@ -17,19 +15,19 @@ public class EventPublisherTests
     }
 
     [Fact]
-    public void AggregateEvent_ShouldSerializeToJson()
+    public void Serialize_ShouldWriteCamelCaseJson()
     {
         // Arrange
         var @event = new AggregateEvent
         {
             AggregateType = "contract",
-            AggregateId = 456,
+            AggregateId = 456L,
             EventType = "contract_updated",
             SourceEntity = "contracts",
             SourceOp = "UPDATE",
-            Data = new Dictionary<string, object?> 
-            { 
-                { "contract_id", 456 }, 
+            Data = new Dictionary<string, object?>
+            {
+                { "contract_id", 456L },
                 { "status", "active" },
                 { "notes", null }
             },
@@ -37,54 +35,60 @@ public class EventPublisherTests
         };
 
         // Act
-        var json = System.Text.Json.JsonSerializer.Serialize(@event);
+        var json = EventPublisher.Serialize(@event);
 
         // Assert
-        Assert.Contains("\"AggregateType\":\"contract\"", json);
-        Assert.Contains("\"AggregateId\":456", json);
-        Assert.Contains("\"EventType\":\"contract_updated\"", json);
-        Assert.Contains("\"TsMs\":1715098765432", json);
+        Assert.Contains("\"aggregateType\":\"contract\"", json);
+        Assert.Contains("\"aggregateId\":456", json);
+        Assert.Contains("\"eventType\":\"contract_updated\"", json);
+        Assert.Contains("\"sourceEntity\":\"contracts\"", json);
+        Assert.Contains("\"sourceOp\":\"UPDATE\"", json);
+        Assert.Contains("\"tsMs\":1715098765432", json);
+        Assert.Contains("\"data\":", json);
+        Assert.Contains("\"notes\":null", json);
+        Assert.DoesNotContain("\"AggregateType\"", json);
     }
 
     [Fact]
-    public void AggregateEvent_WithComplexData_ShouldSerializeCorrectly()
+    public void Serialize_WithComplexData_ShouldSerializeCorrectly()
     {
         // Arrange
         var @event = new AggregateEvent
         {
             AggregateType = "payment",
-            AggregateId = 789,
+            AggregateId = 789L,
             EventType = "payment_completed",
             SourceEntity = "payments",
             SourceOp = "INSERT",
-            Data = new Dictionary<string, object?> 
-            { 
-                { "payment_id", 789 },
+            Data = new Dictionary<string, object?>
+            {
+                { "payment_id", 789L },
                 { "amount", 1234.56m },
-                { "contract_id", 100 },
+                { "contract_id", 100L },
                 { "metadata", new { key = "value" } }
             },
             TsMs = 1715098765000
         };
 
         // Act
-        var json = System.Text.Json.JsonSerializer.Serialize(@event);
+        var json = EventPublisher.Serialize(@event);
 
         // Assert
-        Assert.Contains("\"AggregateType\":\"payment\"", json);
-        Assert.Contains("\"EventType\":\"payment_completed\"", json);
-        Assert.Contains("\"SourceEntity\":\"payments\"", json);
-        Assert.Contains("\"SourceOp\":\"INSERT\"", json);
+        Assert.Contains("\"aggregateType\":\"payment\"", json);
+        Assert.Contains("\"eventType\":\"payment_completed\"", json);
+        Assert.Contains("\"sourceEntity\":\"payments\"", json);
+        Assert.Contains("\"sourceOp\":\"INSERT\"", json);
+        Assert.Contains("\"amount\":1234.56", json);
     }
 
     [Fact]
-    public void AggregateEvent_EmptyData_ShouldSerialize()
+    public void Serialize_WithNullData_ShouldProduceValidJson()
     {
         // Arrange
         var @event = new AggregateEvent
         {
             AggregateType = "contract",
-            AggregateId = 1,
+            AggregateId = 1L,
             EventType = "contract_created",
             SourceEntity = "contracts",
             SourceOp = "INSERT",
@@ -93,10 +97,11 @@ public class EventPublisherTests
         };
 
         // Act
-        var json = System.Text.Json.JsonSerializer.Serialize(@event);
+        var json = EventPublisher.Serialize(@event);
 
         // Assert
         Assert.NotNull(json);
-        Assert.Contains("\"AggregateType\":\"contract\"", json);
+        Assert.Contains("\"aggregateType\":\"contract\"", json);
+        Assert.Contains("\"data\":null", json);
     }
 }

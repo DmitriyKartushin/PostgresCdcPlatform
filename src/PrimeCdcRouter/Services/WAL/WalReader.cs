@@ -4,9 +4,14 @@ using Npgsql.Replication.PgOutput;
 using Npgsql.Replication.PgOutput.Messages;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
+using PrimeCdcRouter.Mapping;
 
 namespace PrimeCdcRouter.WAL;
 
+/// <summary>
+/// Читает поток изменений из PostgreSQL через logical replication (pgoutput)
+/// и публикует CDC-сообщения в Kafka.
+/// </summary>
 public sealed class WalReader : IAsyncDisposable
 {
     private readonly string _connectionString;
@@ -18,6 +23,14 @@ public sealed class WalReader : IAsyncDisposable
     private LogicalReplicationConnection? _conn;
     private readonly Dictionary<uint, RelationMessage> _relationCache = new();
 
+    /// <summary>
+    /// Создаёт читатель WAL.
+    /// </summary>
+    /// <param name="connectionString">Строка подключения к PostgreSQL.</param>
+    /// <param name="replicationSettings">Настройки слота и публикации.</param>
+    /// <param name="kafkaPublisher">Публикатор CDC-сообщений в Kafka.</param>
+    /// <param name="logger">Логгер.</param>
+    /// <param name="resolver">Резолвер маппинга таблиц.</param>
     public WalReader(
         string connectionString,
         ReplicationSettings replicationSettings,
@@ -32,9 +45,13 @@ public sealed class WalReader : IAsyncDisposable
         _resolver = resolver;
     }
 
+    /// <summary>
+    /// Запускает бесконечный цикл чтения WAL до отмены <paramref name="cancellationToken"/>.
+    /// </summary>
+    /// <param name="cancellationToken">Токен отмены.</param>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Starting WAL reader (pgoutput, Npgsql 10.0.2)...");
+        _logger.LogInformation("Starting WAL reader (pgoutput)...");
 
         _conn = new LogicalReplicationConnection(_connectionString);
         await _conn.Open(cancellationToken);
@@ -42,14 +59,17 @@ public sealed class WalReader : IAsyncDisposable
         var slot = new PgOutputReplicationSlot(_replicationSettings.SlotName);
         var options = new PgOutputReplicationOptions(
             publicationName: _replicationSettings.PublicationName,
-            protocolVersion: 1);
+            protocolVersion: PgOutputProtocolVersion.V1);
 
         await foreach (var msg in _conn.StartReplication(slot, options, cancellationToken))
         {
             _logger.LogDebug("WAL MSG: {Type}", msg.GetType().Name);
 
             await ProcessMessageAsync(msg, cancellationToken);
-            _conn.SetReplicationStatus(msg.WalEnd);
+
+            // Подтверждаем только начало обработанного сообщения:
+            // так гарантируется at-least-once и не теряются ещё не обработанные сообщения.
+            _conn.SetReplicationStatus(msg.WalStart);
         }
     }
 
@@ -66,31 +86,34 @@ public sealed class WalReader : IAsyncDisposable
 
             case InsertMessage ins:
                 _logger.LogDebug("InsertMessage for RelId={Id}", ins.Relation.RelationId);
-                await HandleInsert(ins, ct);
+                await HandleInsertAsync(ins, ct);
                 break;
 
             case UpdateMessage upd:
                 _logger.LogDebug("UpdateMessage for RelId={Id}", upd.Relation.RelationId);
-                await HandleUpdate(upd, ct);
+                await HandleUpdateAsync(upd, ct);
                 break;
 
             case DeleteMessage del:
                 _logger.LogDebug("DeleteMessage for RelId={Id}", del.Relation.RelationId);
-                await HandleDelete(del, ct);
+                await HandleDeleteAsync(del, ct);
                 break;
         }
     }
 
-    private async Task HandleInsert(InsertMessage msg, CancellationToken ct)
+    private async Task HandleInsertAsync(InsertMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
+        {
+            _logger.LogWarning("INSERT received for unknown relation {RelationId}", msg.Relation.RelationId);
             return;
+        }
 
         var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
             return;
 
-        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
+        var after = await ExtractRowAsync(rel, msg.NewRow, mapping.Exclude, ct);
 
         var cdc = new CdcMessage
         {
@@ -103,22 +126,25 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
-        _logger.LogInformation("CDC INSERT {Schema}.{Table} → {Topics}",
+        _logger.LogDebug("CDC INSERT {Schema}.{Table} → {Topics}",
             rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
 
         await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
-    private async Task HandleUpdate(UpdateMessage msg, CancellationToken ct)
+    private async Task HandleUpdateAsync(UpdateMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
+        {
+            _logger.LogWarning("UPDATE received for unknown relation {RelationId}", msg.Relation.RelationId);
             return;
+        }
 
         var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
             return;
 
-        var after = await ExtractRowAsync(rel, msg.NewRow, ct, mapping.Exclude);
+        var after = await ExtractRowAsync(rel, msg.NewRow, mapping.Exclude, ct);
 
         // Извлекаем старые значения (Before) из OldRow, если они доступны.
         // pgoutput предоставляет OldRow только в FullUpdateMessage (REPLICA IDENTITY = FULL).
@@ -126,7 +152,7 @@ public sealed class WalReader : IAsyncDisposable
         Dictionary<string, CdcField>? before = null;
         if (msg is FullUpdateMessage fullMsg)
         {
-            before = await ExtractRowAsync(rel, fullMsg.OldRow, ct, mapping.Exclude);
+            before = await ExtractRowAsync(rel, fullMsg.OldRow, mapping.Exclude, ct);
         }
 
         var cdc = new CdcMessage
@@ -140,13 +166,13 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
-        _logger.LogInformation("CDC UPDATE {Schema}.{Table} → {Topics}",
+        _logger.LogDebug("CDC UPDATE {Schema}.{Table} → {Topics}",
             rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
 
         await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
-    private async Task HandleDelete(DeleteMessage msg, CancellationToken ct)
+    private async Task HandleDeleteAsync(DeleteMessage msg, CancellationToken ct)
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
         {
@@ -169,31 +195,19 @@ public sealed class WalReader : IAsyncDisposable
         switch (msg)
         {
             case FullDeleteMessage full:
-                before = await ExtractRowAsync(rel, full.OldRow, ct, mapping.Exclude);
+                before = await ExtractRowAsync(rel, full.OldRow, mapping.Exclude, ct);
                 key = ExtractKey(mapping, before);
                 break;
 
             case KeyDeleteMessage keyMsg:
-                // KeyDeleteMessage.Key — это ReplicationTuple, из которого нужно извлечь значения
                 before = null;
-                key = new Dictionary<string, CdcField>();
-                var keyIndex = 0;
+                var columns = BuildRelationColumns(rel);
+                var values = new List<WalColumnValue>(columns.Count);
                 await foreach (var value in keyMsg.Key.WithCancellation(ct))
                 {
-                    var col = rel.Columns[keyIndex];
-                    if (mapping.Key.Contains(col.ColumnName))
-                    {
-                        var typeName = PgTypeNames.TryGetValue(col.DataTypeId, out var name)
-                            ? name
-                            : $"unknown-oid-{col.DataTypeId}";
-                        key[col.ColumnName] = new CdcField
-                        {
-                            Value = await value.Get<string?>(),
-                            Type = typeName
-                        };
-                    }
-                    keyIndex++;
+                    values.Add(await ReadValueAsync(value, ct));
                 }
+                key = WalRowMapper.BuildKey(columns, values, mapping.Key);
                 break;
 
             default:
@@ -213,81 +227,58 @@ public sealed class WalReader : IAsyncDisposable
             TsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
-        _logger.LogInformation("CDC DELETE {Schema}.{Table} → {Topics}",
+        _logger.LogDebug("CDC DELETE {Schema}.{Table} → {Topics}",
             rel.Namespace, rel.RelationName, string.Join(",", mapping.Topic));
 
         await _kafkaPublisher.PublishAsync(cdc, mapping.Topic, ct);
     }
 
+    /// <summary>
+    /// Освобождает соединение логической репликации.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (_conn != null)
             await _conn.DisposeAsync();
     }
 
-
-    // -------------------------
-    // Helpers
-    // -------------------------
-    /// <summary>
-    /// Маппинг OID типов PostgreSQL в человекочитаемые имена.
-    /// Используется для передачи типов колонок в CdcMessage.ColumnTypes.
-    /// </summary>
-    private static readonly Dictionary<uint, string> PgTypeNames = new()
+    private static List<RelationColumn> BuildRelationColumns(RelationMessage rel)
     {
-        { 16, "boolean" },
-        { 17, "bytea" },
-        { 20, "bigint" },
-        { 21, "smallint" },
-        { 23, "integer" },
-        { 25, "text" },
-        { 700, "real" },
-        { 701, "double precision" },
-        { 1043, "character varying" },
-        { 1082, "date" },
-        { 1114, "timestamp without time zone" },
-        { 1184, "timestamp with time zone" },
-        { 1700, "numeric" },
-        { 3802, "jsonb" },
-        { 114, "json" },
-    };
+        var columns = new List<RelationColumn>(rel.Columns.Count);
+        foreach (var column in rel.Columns)
+        {
+            columns.Add(new RelationColumn(column.ColumnName, column.DataTypeId));
+        }
+        return columns;
+    }
+
+    private static async Task<WalColumnValue> ReadValueAsync(ReplicationValue value, CancellationToken ct)
+    {
+        if (value.IsUnchangedToastedValue)
+            return new WalColumnValue(WalValueKind.UnchangedToast, null);
+
+        if (value.IsDBNull)
+            return new WalColumnValue(WalValueKind.Null, null);
+
+        var text = await value.Get<string?>(ct);
+        return new WalColumnValue(WalValueKind.Value, text);
+    }
 
     private static async Task<Dictionary<string, CdcField>> ExtractRowAsync(
         RelationMessage rel,
         ReplicationTuple tuple,
-        CancellationToken ct,
-        List<string> excludeColumns)
+        IReadOnlyCollection<string> excludeColumns,
+        CancellationToken ct)
     {
-        var result = new Dictionary<string, CdcField>();
-        var index = 0;
+        var columns = BuildRelationColumns(rel);
+        var values = new List<WalColumnValue>(columns.Count);
 
         await foreach (var value in tuple.WithCancellation(ct))
         {
-            var col = rel.Columns[index];
-            
-            // Пропускаем колонки, указанные в Exclude
-            if (excludeColumns.Contains(col.ColumnName))
-            {
-                index++;
-                continue;
-            }
-            
-            // ВАЖНО: value.Get<string?>() возвращает ValueTask<string?>, который нужно await'ить
-            // Без await ValueTask сериализуется как объект с свойствами IsCanceled, IsCompleted и т.д.
-            var typeName = PgTypeNames.TryGetValue(col.DataTypeId, out var name)
-                ? name
-                : $"unknown-oid-{col.DataTypeId}";
-
-            result[col.ColumnName] = new CdcField
-            {
-                Value = await value.Get<string?>(),
-                Type = typeName
-            };
-            
-            index++;
+            values.Add(await ReadValueAsync(value, ct));
         }
 
-        return result;
+        return WalRowMapper.BuildRow(columns, values, excludeColumns);
     }
 
     private static Dictionary<string, CdcField> ExtractKey(

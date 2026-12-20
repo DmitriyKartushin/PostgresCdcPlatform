@@ -4,21 +4,23 @@
 1. Введение
 2. Архитектурный обзор
 3. Домены платформы
-4. Поток данных
-5. Kafka‑топики
-6. Формат CDC‑сообщений
-7. YAML‑маппинг таблиц
-8. Domain Relation Map (DRM)
-9. Структура .NET‑проектов
-10. Пример конфигурации CDC‑роутера
-11. KafkaDbSinkRouter
-12. Integration Database
-13. Запуск в VS Code
-14. Тестирование
+4. CDC‑сервисы
+5. Поток данных
+6. Kafka‑топики
+7. Формат CDC‑сообщений
+8. YAML‑маппинг таблиц
+9. Domain Relation Map (DRM)
+10. Структура .NET‑проектов
+11. Конфигурация сервисов
+12. KafkaDbSinkRouter
+13. Integration Database
+14. Запуск в VS Code
+15. Тестирование
 
 👉 Подробная структура репозитория: [docs/repository-structure.md](docs/repository-structure.md)
 👉 Формат CDC-сообщений: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
 👉 Relations Lookup (SQL JOIN): [docs/architecture/relations-lookup.md](docs/architecture/relations-lookup.md)
+👉 AggregateEventPublisher: [docs/architecture/aggregate-event-publisher.md](docs/architecture/aggregate-event-publisher.md)
 👉 KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
 👉 Команды проверки БД: [docs/operations/prime-db-commands.md](docs/operations/prime-db-commands.md)
 
@@ -63,14 +65,10 @@ PostgreSQL (Prime)  ──► PrimeCdcRouter  ──► prime.cdc ──┬─�
 ## Prime
 Первый продуктовый домен.
 
-Содержит:
-- договоры Prime
-- участников Prime
-- счета Prime
-- операции Prime
-- платежи Prime
-- заявки Prime
-- статусы договоров, заявлений и участников Prime
+Таблицы домена (`db/init/prime/01-init.sql`):
+- `prime.contracts` — договоры
+- `prime.accounts` — счета
+- `prime.payments` — платежи
 
 Поддерживает продуктовые линии:
 - Prime.Family
@@ -97,19 +95,25 @@ KafkaDbSinkRouter
 - публикует в Kafka
 
 > **Примечание:** Используется плагин `pgoutput` (встроен в PostgreSQL), а не `wal2json` или `test_decoding`.
-> Преимущества: нативная поддержка в Npgsql, бинарный формат, типизированные сообщения, streaming mode.
+> Преимущества: нативная поддержка в Npgsql, бинарный формат, типизированные сообщения.
 
 **AggregateEventPublisher:**
 
 - читает `prime.cdc`
 - использует Domain Relation Map (DRM) для нахождения `contract_id`
 - публикует события в `contract.events` для внешней системы
+- дедуплицирует сообщения по `(topic, partition, offset)` в таблице `cdc.processed_messages`
+- проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
+- коммитит offset вручную (только после успешной обработки или пропуска дубликата)
 
 **KafkaDbSinkRouter:**
 
 - читает `prime.cdc`
 - записывает данные в Integration Database (MSSQL)
 - использует схему `[product].[entity]` для таблиц
+- дедуплицирует сообщения по `(topic, partition, offset)` в таблице `cdc.processed_messages`
+- проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
+- коммитит offset вручную (только после успешной обработки или пропуска дубликата)
 
 ---
 
@@ -119,28 +123,29 @@ KafkaDbSinkRouter
 ┌──────────────┐     WAL     ┌────────────────┐     CDC     ┌──────────────┐
 │ PostgreSQL    │ ──────────► │ CdcRouter (.NET)│ ──────────► │ Kafka         │
 └──────────────┘              └────────────────┘              └──────────────┘
-                                                                    │
-                                                                    ▼
-                                                            ┌──────────────┐
-                                                            │ Sink (.NET)  │
-                                                            └──────────────┘
-                                                                    │
-                                                                    ▼
-                                                            ┌──────────────┐
-                                                            │ IntegrationDB │
-                                                            └──────────────┘
+                                                                     │
+                                                                     ▼
+                                                             ┌──────────────┐
+                                                             │ Sink (.NET)  │
+                                                             └──────────────┘
+                                                                     │
+                                                                     ▼
+                                                             ┌──────────────┐
+                                                             │ IntegrationDB │
+                                                             └──────────────┘
 ```
 
 ---
 
 # 6. Kafka‑топики
 
-Используется **один топик на продукт**:
+| Топик | Назначение |
+|-------|------------|
+| `prime.cdc` | CDC-события продуктового домена Prime |
+| `contract.events` | События агрегатов для внешних систем |
+| `prime.cdc.dlq` | Dead Letter Queue для сообщений, не прошедших обработку |
 
-```
-prime.cdc
-contract.events
-```
+`docker-compose.yml` создаёт топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq` (сообщения `flex.cdc` и `legacy.cdc` пока не используются: mapping настроен только для `prime`).
 
 ---
 
@@ -148,26 +153,35 @@ contract.events
 
 👉 Подробное описание формата: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
 
+Каждое значение колонки — объект `CdcField` вида `{"value": ..., "type": "..."}`, где `type` — имя типа PostgreSQL из pgoutput. Поля `column_types` нет.
+
 ```json
 {
   "product": "prime",
   "entity": "payments",
   "op": "INSERT",
-  "key": { "payment_id": 123 },
+  "key": {
+    "payment_id": { "value": "123", "type": "bigint" }
+  },
   "before": null,
   "after": {
-    "payment_id": 123,
-    "amount": 1000.00,
-    "status": "completed"
-  },
-  "column_types": {
-    "payment_id": "integer",
-    "amount": "numeric",
-    "status": "text"
+    "payment_id": { "value": "123", "type": "bigint" },
+    "account_id": { "value": "45", "type": "bigint" },
+    "amount": { "value": "1000.00", "type": "numeric" },
+    "received_at": { "value": "2026-06-01 16:05:00.123456+03", "type": "timestamp with time zone" }
   },
   "ts_ms": 1715012345678
 }
 ```
+
+Особенности:
+
+- `entity` — каноническое JSON-поле (в C# у `CdcMessage` есть `[JsonIgnore]`-алиас `Table`)
+- значения из pgoutput передаются как строки в `value` (тип — в `type`)
+- SQL `NULL` → `{"value": null, "type": "..."}`
+- unchanged TOAST-значения пропускаются
+- колонки из `exclude` в YAML-маппинге в сообщение не попадают
+- timestamp-поля (например, `created_at`/`received_at`) конвертируются в нативные типы downstream-сервисами по `type`
 
 ---
 
@@ -182,14 +196,28 @@ mapping:
 
     tables:
       contracts:
+        topic: [ ]
         key: [ "contract_id" ]
+        exclude: [ ]
 
       accounts:
+        topic: [ ]
         key: [ "account_id" ]
+        exclude: [ ]
 
       payments:
+        topic: [ ]
         key: [ "payment_id" ]
+        exclude: [ ]
 ```
+
+Правила разрешения топика (`MappingResolver`):
+
+1. `tables.<table>.topic`, если список не пуст
+2. иначе `defaultTopic` схемы
+3. иначе fallback `schema.table` (например, `prime.events`)
+
+Маппинг загружается при старте, resolved-копии предвычисляются в конструкторе `MappingResolver`; исходная конфигурация не мутируется.
 
 ---
 
@@ -219,6 +247,8 @@ relations:
         where: "payments.payment_id = {id}"
 ```
 
+`WHERE` собирается из условий `where` всех JOIN'ов через `AND`; если ни один JOIN не задаёт `where`, используется fallback `<entity>.<pk_column> = @id`.
+
 ---
 
 # 10. Структура .NET‑проектов
@@ -233,25 +263,41 @@ relations:
 
 ---
 
-# 11. Пример конфигурации CDC‑роутера
+# 11. Конфигурация сервисов
 
-CDC‑роутер использует только mapping таблиц:
+**PrimeCdcRouter** (`src/PrimeCdcRouter/appsettings.json`):
 
-```csharp
-builder.Configuration.AddYamlFile("appsettings.yaml");
-
-var mapping = builder.Configuration
-    .GetSection("mapping")
-    .Get<CdcMapping>();
+```json
+{
+  "connectionStrings": {
+    "postgres": "Host=127.0.0.1;Port=5433;Database=prime_db;Username=cdc_reader;Password=cdc_reader_pass;"
+  },
+  "kafka": {
+    "bootstrapServers": "127.0.0.1:9094"
+  },
+  "replication": {
+    "slotName": "prime_slot",
+    "publicationName": "prime_pub",
+    "plugin": "pgoutput"
+  },
+  "mappingFilePath": "Mapping/prime.mapping.yaml"
+}
 ```
 
-Relations загружаются в **AggregateEventPublisher**:
+- `CdcSettings` биндится из `appsettings.json` (`builder.Configuration.Bind(cdcSettings)`).
+- `MappingLoader` читает YAML по `MappingFilePath` (абсолютный путь или относительно каталога приложения).
+- `Program.cs` валидирует connection string, Kafka, параметры репликации (`plugin` должен быть `pgoutput`) и наличие файла маппинга; при ошибке — `Console.Error` и `Environment.ExitCode = 1`.
 
-```csharp
-var relations = builder.Configuration
-    .GetSection("relations")
-    .Get<RelationMap>();
-```
+**AggregateEventPublisher** (`appsettings.yaml` + `appsettings.json`):
+
+- `appsettings.yaml` (underscore naming): секции `aggregate` (`type`, `id_column`) и `relations`.
+- `appsettings.json`: `AggregateEventPublisher:ConnectionString`, `AggregateEventPublisher:Schema`, `AggregateEventPublisher:Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `OutputTopic`, `DlqTopic`).
+- `Program.cs` валидирует YAML (`aggregate`, `relations`) и Kafka/connection string; при ошибке — `Environment.ExitCode = 1`.
+
+**KafkaDbSinkRouter** (`appsettings.json`):
+
+- `ConnectionString` (MSSQL), `Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `DlqTopic`).
+- `Program.cs` валидирует настройки; при ошибке — `Environment.ExitCode = 1`.
 
 ---
 
@@ -262,15 +308,21 @@ KafkaDbSinkRouter — универсальный Sink-сервис для син
 **Архитектура:**
 - Один consumer подписан на топик `prime.cdc`
 - Использует `IIntegrationRepository` с Dapper для записи в БД
-- Таблицы создаются по схеме `[product].[entity]` (например: `prime.contracts`)
-- Идемпотентность через INSERT/UPDATE/DELETE по ключу
+- Таблицы создаются по схеме `[product].[entity]` (например: `prime.contracts`, `prime.accounts`, `prime.payments`)
+- Идемпотентность: `INSERT ... SELECT ... WHERE NOT EXISTS`, `UPDATE` с fallback на `INSERT` при 0 затронутых строк, идемпотентный `DELETE`
+- Идентификаторы (схема, таблица, колонка) валидируются regex `^[A-Za-z_][A-Za-z0-9_]*$` (до 128 символов); значения передаются только через параметры
+- Дедупликация по `(topic, partition, offset)` в MSSQL-таблице `cdc.processed_messages`
+- Ошибки десериализации/обработки → DLQ `prime.cdc.dlq`
+- Ручной коммит offset (`EnableAutoCommit = false`)
 
 **Репозиторий:**
 - [`IIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IIntegrationRepository.cs) — интерфейс
 - [`IntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) — реализация с Dapper
+- [`DeduplicationStore`](src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) — дедупликация в `cdc.processed_messages`
 
 **Структура IntegrationDB (по схемам):**
-- `prime.contracts`, `prime.participants`, `prime.accounts`, `prime.operations`, `prime.payments`, `prime.requests`
+- `prime.contracts`, `prime.accounts`, `prime.payments`
+- `cdc.processed_messages`
 
 👉 Подробное описание KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
 
@@ -281,7 +333,8 @@ KafkaDbSinkRouter — универсальный Sink-сервис для син
 Integration Database — MSSQL база данных, которая хранит данные из домена Prime.
 
 **Структура:**
-- Таблицы разделены по схемам: `[product].[entity]`
+- Таблицы разделены по схемам: `[product].[entity]` (`prime.contracts`, `prime.accounts`, `prime.payments`)
+- Служебная схема `cdc`: `cdc.processed_messages` (дедупликация Kafka-сообщений)
 - Foreign keys и индексы для производительности
 
 ---
@@ -291,11 +344,11 @@ Integration Database — MSSQL база данных, которая храни�
 Перед запуском сервисов убедитесь, что все Docker-контейнеры запущены:
 
 ```bash
-# Запустить инфраструктуру (PostgreSQL, Kafka, MSSQL)
-docker-compose up -d
+# Запустить инфраструктуру (PostgreSQL, Kafka, MSSQL, Kafka UI)
+docker compose up -d
 
 # Проверить статус
-docker-compose ps
+docker compose ps
 ```
 
 Запуск каждого сервиса в отдельном терминале:
@@ -319,15 +372,15 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **59 тестов** в 4 разных проектах.
+Платформа имеет полное покрытие тестами — **193 unit-теста** в 3 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (54 теста, все проходят)
+## Unit тесты (193 теста, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
-| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 23 | Сериализация CDC, парсинг WAL, Kafka publisher |
-| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 18 | Relations lookup, event publishing |
-| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 13 | Integration writer, repository |
+| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 34 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher |
+| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 62 | Consumer (dedup, DLQ, ручной коммит, `NormalizeAggregateId`), relations lookup (`BuildSql`, конвертация типов), event publishing |
+| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 97 | Integration writer, repository (валидация идентификаторов, SQL, конвертация значений), `PostgresTimestampParser` |
 
 ## Integration тесты (5 тестов)
 
@@ -337,19 +390,22 @@ dotnet run
 
 ### Сценарии интеграционных тестов
 
-1. **Создание базы данных и таблиц** — проверка создания схем и таблиц
-2. **Replication slot и publication** — настройка logical replication для CDC
-3. **Сериализация CDC сообщений** — проверка формата JSON сообщений
-4. **Kafka Producer/Consumer** — отправка и получение сообщений из Kafka
-5. **Полный поток CDC** — создание таблицы, вставка данных, проверка
+1. **Создание базы данных и таблиц** — `CreateDatabaseAndTable_ShouldSucceed`: схема `prime`, таблицы `contracts`/`payments`, вставка и чтение
+2. **Создание publication для CDC** — `CdcPublication_ShouldBeCreated`: проверка создания `PUBLICATION`
+3. **Сериализация CDC сообщений** — `CdcMessageSerialization_ShouldWork`: формат JSON с `CdcField` (`{"value": ..., "type": ...}`)
+4. **Kafka Producer/Consumer** — `KafkaProducerConsumer_ShouldWork`: отправка и подтверждение доставки
+5. **Полный поток CDC (pgoutput)** — `FullCdcFlow_ShouldCaptureInsert`: publication → slot → INSERT → чтение `InsertMessage` через `LogicalReplicationConnection`
 
 👉 Подробное описание: [docs/testing/integration-tests.md](docs/testing/integration-tests.md)
 
 ### Запуск тестов
 
 ```bash
-# Все unit тесты
-dotnet test
+# Unit тесты по проектам
+dotnet test tests/PrimeCdcRouter.Tests/PrimeCdcRouter.Tests.csproj
+dotnet test tests/AggregateEventPublisher.Tests/AggregateEventPublisher.Tests.csproj
+dotnet test tests/KafkaDbSinkRouter.Tests/KafkaDbSinkRouter.Tests.csproj
 
 # Интеграционные тесты (требует Docker)
 dotnet test tests/IntegrationTests/IntegrationTests.csproj
+```

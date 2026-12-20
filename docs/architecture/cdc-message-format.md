@@ -4,6 +4,8 @@
 
 PrimeCdcRouter использует **кастомный формат CDC-сообщений**, разработанный специально для архитектуры с единой Integration Database.
 
+Сообщение сериализуется в JSON (camelCase) и состоит из метаданных события и строк `key` / `before` / `after`, где каждое значение колонки — объект [`CdcField`](../../src/Shared/CdcField.cs) с полями `value` и `type`.
+
 ## Формат сообщения
 
 ```json
@@ -11,22 +13,16 @@ PrimeCdcRouter использует **кастомный формат CDC-соо
   "product": "prime",
   "entity": "payments",
   "op": "INSERT",
-  "key": { "payment_id": 123 },
-  "before": {
-    "payment_id": 123,
-    "amount": 1000.00,
-    "status": "pending"
+  "key": {
+    "payment_id": { "value": "123", "type": "bigint" }
   },
+  "before": null,
   "after": {
-    "payment_id": 123,
-    "amount": 1000.00,
-    "status": "completed"
-  },
-  "column_types": {
-    "payment_id": "integer",
-    "amount": "numeric",
-    "status": "text",
-    "created_at": "timestamp with time zone"
+    "payment_id": { "value": "123", "type": "bigint" },
+    "account_id": { "value": "45", "type": "bigint" },
+    "external_ref": { "value": "REF-001", "type": "character varying" },
+    "amount": { "value": "1000.00", "type": "numeric" },
+    "received_at": { "value": "2026-06-01 16:05:00.123456+03", "type": "timestamp with time zone" }
   },
   "ts_ms": 1715012345678
 }
@@ -36,54 +32,75 @@ PrimeCdcRouter использует **кастомный формат CDC-соо
 
 | Поле | Тип | Описание | Источник |
 |------|-----|----------|----------|
-| `product` | string | Идентификатор домена | Определяется роутером |
-| `entity` | string | Логическое имя сущности | YAML-маппинг |
+| `product` | string | Идентификатор домена (схема PostgreSQL) | `RelationMessage.Namespace` |
+| `entity` | string | Логическое имя сущности (имя таблицы) | `RelationMessage.RelationName` |
 | `op` | string | Тип операции: `INSERT`, `UPDATE`, `DELETE` | WAL |
-| `key` | object | Бизнес-ключ записи | YAML-маппинг |
-| `before` | object | Состояние до изменения | WAL |
-| `after` | object | Состояние после изменения | WAL |
-| `column_types` | object | Маппинг имён колонок → типы PostgreSQL | WAL (RelationMessage) |
-| `ts_ms` | number | Временная метка (Unix ms) | Генерируется роутером |
+| `key` | object | Бизнес-ключ записи: `имя_колонки → CdcField` | YAML-маппинг (`key`) |
+| `before` | object \| null | Состояние до изменения: `имя_колонки → CdcField` | WAL (`OldRow` для `FullUpdateMessage`/`FullDeleteMessage`), иначе `null` |
+| `after` | object \| null | Состояние после изменения: `имя_колонки → CdcField` | WAL (`NewRow`), для `DELETE` — `null` |
+| `ts_ms` | number | Временная метка (Unix ms, UTC) | Генерируется роутером |
 
-## Поле column_types
+> **Важно:** в C# у `CdcMessage` свойство называется `Entity`. Свойство `Table` оставлено как `[JsonIgnore]`-алиас на `Entity` для удобства существующего кода и **в JSON не сериализуется**. В JSON всегда используется поле `entity`.
 
-Поле `column_types` содержит маппинг имён колонок на их типы PostgreSQL, полученные из `RelationMessage` pgoutput.
+## CdcField: значение + тип
 
-### Назначение
+```json
+{ "value": "1000.00", "type": "numeric" }
+```
 
-KafkaDbSinkRouter использует `column_types` для точного определения, какие колонки содержат datetime-значения. Это необходимо, потому что pgoutput передаёт **все значения как строки**, а Dapper (MSSQL) требует явного типа `DateTime` для параметров `DATETIME2`, `DATE` и т.д.
+| Поле | Описание |
+|------|----------|
+| `value` | Значение колонки. Из pgoutput приходит как `string` или `null`; после десериализации может быть `string`, `long`, `double`, `bool`, `null` или `JsonElement` (для `jsonb`/`json`) |
+| `type` | Имя типа PostgreSQL, полученное из OID колонки в `RelationMessage` (например, `bigint`, `numeric`, `text`, `character varying`, `timestamp with time zone`, `jsonb`) |
 
-Без `column_types` пришлось бы использовать эвристики (проверять формат строки), что ненадёжно — например, артикул `"2026-01-01-AB"` ошибочно интерпретировался бы как дата.
+### Маппинг OID → имя типа
 
-### Источник данных
+Выполняется в [`WalRowMapper`](../../src/PrimeCdcRouter/Services/WAL/WalRowMapper.cs):
 
-Типы колонок заполняются в [`WalReader.ExtractRowAsync`](src/PrimeCdcRouter/Services/WAL/WalReader.cs:202) из `RelationMessage.Columns[i].DataTypeId` (OID PostgreSQL):
-
-| OID | Имя типа | DateTime? |
+| OID | Имя типа | Примечание |
 |-----|----------|-----------|
-| 16 | `boolean` | Нет |
-| 20 | `bigint` | Нет |
-| 23 | `integer` | Нет |
-| 25 | `text` | Нет |
-| 1043 | `character varying` | Нет |
-| 1082 | `date` | **Да** |
-| 1114 | `timestamp without time zone` | **Да** |
-| 1184 | `timestamp with time zone` | **Да** |
-| 1700 | `numeric` | Нет |
-| 3802 | `jsonb` | Нет |
+| 16 | `boolean` | |
+| 17 | `bytea` | |
+| 20 | `bigint` | |
+| 21 | `smallint` | |
+| 23 | `integer` | |
+| 25 | `text` | |
+| 114 | `json` | |
+| 700 | `real` | |
+| 701 | `double precision` | |
+| 1043 | `character varying` | |
+| 1082 | `date` | |
+| 1114 | `timestamp without time zone` | |
+| 1184 | `timestamp with time zone` | формат pgoutput: `2026-06-01 16:05:00.123456+03` |
+| 1700 | `numeric` | |
+| 3802 | `jsonb` | |
 
-### Использование в KafkaDbSinkRouter
+Для неизвестного OID тип записывается как `unknown-oid-{OID}` — это сигнал добавить маппинг.
 
-В [`IntegrationRepository.ConvertJsonString`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs:176):
+### NULL, TOAST и exclude
 
-1. Проверяется `column_types.TryGetValue(column, out var pgType)`
-2. Если тип найден и является datetime (`timestamp with time zone`, `timestamp without time zone`, `date`) — строка парсится в `DateTime`
-3. Парсинг использует [`TryParsePostgresTimestamp`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs:215) с форматами pgoutput и `DateTimeStyles.AdjustToUniversal`
-4. Если парсинг не удался — возвращается исходная строка с warning-логированием
+- **SQL NULL** → поле присутствует в JSON как `{"value": null, "type": "<тип>"}`
+- **Unchanged TOAST** (`IsUnchangedToastedValue`) → колонка в сообщение не попадает (значение не изменилось с предыдущей версии строки)
+- **Колонки из `exclude`** (YAML-маппинг) → в `after`/`before` не попадают
+- **`key`** строится только из колонок, перечисленных в `key` маппинга; NULL и unchanged TOAST в ключ не попадают
 
-### Обратная совместимость
+### JSON-конвертер
 
-Поле `column_types` опционально (`Dictionary<string, string>?`). Если сообщение не содержит `column_types` (например, от старой версии роутера), KafkaDbSinkRouter обрабатывает все значения как строки без datetime-конвертации.
+[`CdcFieldJsonConverter`](../../src/Shared/CdcFieldJsonConverter.cs) (подключён через `[JsonConverter(typeof(CdcFieldJsonConverter))]` на `CdcField`) отвечает за:
+
+- запись: `{"value": ..., "type": "..."}` (значения `null`, `string`, целых, `float`/`double`/`decimal`, `bool`, `JsonElement` пишутся нативно)
+- чтение: `value` превращается в `string`, `long`, `double`, `bool`, `null` или `JsonElement` (объекты/массивы, например `jsonb`); неизвестные свойства пропускаются
+
+`column_types` в формате **отсутствует**: тип хранится рядом со значением в каждом `CdcField`.
+
+## Использование `type` в downstream-сервисах
+
+Поскольку pgoutput передаёт значения как строки, потребители используют `CdcField.Type` для точной конвертации:
+
+- **RelationsLookup** ([`RelationJoin.cs`](../../src/AggregateEventPublisher/RelationJoin.cs)): `ResolveNpgsqlDbType` определяет `NpgsqlDbType` по имени типа, `ConvertToNativeType` приводит строку к нативному .NET-типу для параметра `@id`.
+- **KafkaDbSinkRouter** ([`IntegrationRepository.cs`](../../src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs)): `ConvertFieldValue` конвертирует `boolean` (`t`/`true`/`1`/`y`/`yes`), `bytea` (`\x...`), целые и дробные числа, а также `timestamp`/`date` через [`PostgresTimestampParser`](../../src/Shared/PostgresTimestampParser.cs). Если тип не распознан или значение не парсится — возвращается исходная строка.
+
+Это надёжнее эвристик по формату строки: например, артикул `"2026-01-01-AB"` никогда не будет ошибочно интерпретирован как дата, потому что его `type` — `text`/`character varying`, а не `date`.
 
 ## Почему не Debezium?
 
@@ -110,6 +127,7 @@ KafkaDbSinkRouter использует `column_types` для точного оп
 - **`entity`** — логическое имя из YAML-маппинга. Может не совпадать с именем таблицы.
 
 Эти поля нужны для:
+
 1. **Маршрутизации** — consumer понимает, из какого домена пришло событие
 2. **Абстракции** — внешние системы работают с `entity`, а не с именами таблиц
 3. **Фильтрации** — можно подписаться только на определённые домены или сущности
@@ -119,7 +137,8 @@ KafkaDbSinkRouter использует `column_types` для точного оп
 | Топик | Назначение |
 |-------|------------|
 | `prime.cdc` | CDC-события продуктового домена Prime |
-| `contract.events` | События агрегатов для внешних систем |
+| `contract.events` | События агрегатов для внешних систем (JSON в camelCase) |
+| `prime.cdc.dlq` | Dead Letter Queue для необработанных сообщений |
 
 ## Сериализация
 
@@ -134,81 +153,74 @@ private static readonly JsonSerializerOptions JsonOptions = new()
 };
 ```
 
+Ключ Kafka-сообщения строится из `key` как `колонка=значение` через запятую (например, `contract_id=123`); если ключ пуст — пустая строка.
+
 ## Примеры сообщений
 
 ### INSERT
+
 ```json
 {
   "product": "prime",
   "entity": "contracts",
   "op": "INSERT",
-  "key": { "contract_id": 1 },
+  "key": {
+    "contract_id": { "value": "1", "type": "bigint" }
+  },
   "before": null,
   "after": {
-    "contract_id": 1,
-    "product_code": "Prime.Family",
-    "participant_id": 100,
-    "status": "active",
-    "created_at": "2026-06-01 16:05:00.123456+03"
-  },
-  "column_types": {
-    "contract_id": "integer",
-    "product_code": "character varying",
-    "participant_id": "integer",
-    "status": "text",
-    "created_at": "timestamp with time zone"
+    "contract_id": { "value": "1", "type": "bigint" },
+    "product_code": { "value": "Prime.Family", "type": "character varying" },
+    "participant_id": { "value": "100", "type": "bigint" },
+    "status": { "value": "active", "type": "character varying" },
+    "created_at": { "value": "2026-06-01 16:05:00.123456+03", "type": "timestamp with time zone" }
   },
   "ts_ms": 1715012345678
 }
 ```
 
 ### UPDATE
+
+При `REPLICA IDENTITY = default` (PK) `before` будет `null`; при `FULL` — заполнен полной строкой:
+
 ```json
 {
   "product": "prime",
-  "entity": "contract_statuses",
+  "entity": "payments",
   "op": "UPDATE",
-  "key": { "status_id": 5 },
+  "key": {
+    "payment_id": { "value": "5", "type": "bigint" }
+  },
   "before": {
-    "status_id": 5,
-    "contract_id": 1,
-    "status": "pending",
-    "changed_at": "2026-05-01 10:00:00+03"
+    "payment_id": { "value": "5", "type": "bigint" },
+    "account_id": { "value": "3", "type": "bigint" },
+    "amount": { "value": "100.00", "type": "numeric" }
   },
   "after": {
-    "status_id": 5,
-    "contract_id": 1,
-    "status": "active",
-    "changed_at": "2026-06-01 15:30:00+03"
-  },
-  "column_types": {
-    "status_id": "integer",
-    "contract_id": "integer",
-    "status": "text",
-    "changed_at": "timestamp with time zone"
+    "payment_id": { "value": "5", "type": "bigint" },
+    "account_id": { "value": "3", "type": "bigint" },
+    "amount": { "value": "100.50", "type": "numeric" }
   },
   "ts_ms": 1715012345678
 }
 ```
 
 ### DELETE
+
+При `REPLICA IDENTITY = default` приходит `KeyDeleteMessage`: `key` содержит ключевые колонки, `before` = `null`, `after` = `null`:
+
 ```json
 {
   "product": "prime",
-  "entity": "beneficiaries",
+  "entity": "contracts",
   "op": "DELETE",
-  "key": { "beneficiary_id": 42 },
-  "before": {
-    "beneficiary_id": 42,
-    "participant_id": 100,
-    "relation_type": "spouse"
+  "key": {
+    "contract_id": { "value": "42", "type": "bigint" }
   },
+  "before": null,
   "after": null,
-  "column_types": {
-    "beneficiary_id": "integer",
-    "participant_id": "integer",
-    "relation_type": "text"
-  },
   "ts_ms": 1715012345678
 }
 ```
+
+При `FULL` приходит `FullDeleteMessage`: `before` содержит полную строку, `key` извлекается из неё.

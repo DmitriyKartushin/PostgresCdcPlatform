@@ -17,7 +17,7 @@ CDC-сообщение (payments, payment_id=123)
 │   relations:            │
 │     payments:           │
 │       joins: [...]      │
-│       contract_id_col:  │
+│       contract_id_column│
 │       pk_column:        │
 └─────────────────────────┘
          │
@@ -25,10 +25,10 @@ CDC-сообщение (payments, payment_id=123)
 ┌─────────────────────────┐
 │   SQL Query Builder     │
 │                         │
-│   SELECT a.contract_id  │
+│   SELECT contract_id    │
 │   FROM prime.payments   │
 │   JOIN prime.accounts a │
-│   WHERE p.payment_id=@id│
+│   WHERE payments.payment_id = @id │
 └─────────────────────────┘
          │
          ▼
@@ -40,12 +40,9 @@ CDC-сообщение (payments, payment_id=123)
 
 ## Конфигурация
 
-Конфигурация задаётся в [`appsettings.yaml`](src/AggregateEventPublisher/appsettings.yaml):
+Конфигурация задаётся в [`appsettings.yaml`](../../src/AggregateEventPublisher/appsettings.yaml):
 
 ```yaml
-connection_string: "Host=localhost;Port=5433;Database=prime_db;Username=prime_user;Password=prime_pass"
-schema: "prime"
-
 relations:
   payments:
     contract_id_column: "contract_id"
@@ -59,20 +56,22 @@ relations:
 
 ### Поля конфигурации
 
-| Поле | Описание |
-|------|----------|
-| `contract_id_column` | Целевая колонка, содержащая contract_id (маппится в `TargetColumn`) |
-| `pk_column` | Первичный ключ исходной таблицы |
-| `joins` | Список JOIN'ов для построения запроса |
+| Поле | Свойство C# | Описание |
+|------|-------------|----------|
+| `contract_id_column` | `TargetColumn` (`[YamlMember(Alias = "contract_id_column")]`) | Целевая колонка, содержащая ID агрегата |
+| `pk_column` | `PkColumn` | Первичный ключ исходной таблицы |
+| `joins` | `Joins` | Список JOIN'ов для построения запроса |
+
+Схема PostgreSQL задаётся в `appsettings.json` (`AggregateEventPublisher:Schema`, по умолчанию `prime`) и подставляется в SQL.
 
 ### Поля JOIN
 
-| Поле | Описание |
-|------|----------|
-| `table` | Имя таблицы для JOIN |
-| `alias` | Алиас таблицы (опционально) |
-| `on` | Условие JOIN |
-| `where` | Условие WHERE с плейсхолдером `{id}` |
+| Поле | Свойство C# | Описание |
+|------|-------------|----------|
+| `table` | `Table` | Имя таблицы для JOIN (без схемы; схема добавляется автоматически) |
+| `alias` | `Alias` | Алиас таблицы (опционально) |
+| `on` | `On` | Условие JOIN (плейсхолдер `{id}` заменяется на `@id`) |
+| `where` | `Where` | Дополнительное условие WHERE с плейсхолдером `{id}` (опционально) |
 
 ## Примеры конфигурации
 
@@ -85,8 +84,9 @@ contracts:
 ```
 
 Генерируемый SQL:
+
 ```sql
-SELECT prime.contract_id FROM prime.contracts WHERE prime.contracts.contract_id = @id
+SELECT contract_id FROM prime.contracts WHERE contracts.contract_id = @id
 ```
 
 ### Один JOIN (payments → accounts)
@@ -103,11 +103,9 @@ payments:
 ```
 
 Генерируемый SQL:
+
 ```sql
-SELECT prime.contract_id 
-FROM prime.payments
-JOIN prime.accounts AS a ON a.account_id = payments.account_id
-WHERE payments.payment_id = @id
+SELECT contract_id FROM prime.payments JOIN prime.accounts AS a ON a.account_id = payments.account_id WHERE payments.payment_id = @id
 ```
 
 ## Параметризация SQL
@@ -118,42 +116,61 @@ SQL-запросы используют **параметризованные к�
 where: "payments.payment_id = {id}"  # → WHERE payments.payment_id = @id
 ```
 
-Значение PK передаётся через `NpgsqlCommand.Parameters.AddWithValue("@id", dbType, value)` с явным указанием `NpgsqlDbType` на основе типа колонки из `CdcField.Type`, что предотвращает SQL-инъекции и обеспечивает корректную передачу типов.
+Значение PK передаётся через `cmd.Parameters.AddWithValue("@id", dbType, nativeValue ?? DBNull.Value)` с явным указанием `NpgsqlDbType` на основе типа колонки из `CdcField.Type`, что предотвращает SQL-инъекции и обеспечивает корректную передачу типов.
+
+## Логика LookupIdAsync
+
+Метод [`LookupIdAsync`](../../src/AggregateEventPublisher/RelationJoin.cs):
+
+1. Если для `entity` нет правила в `relations` — логируется warning и возвращается `null`.
+2. Имя целевой колонки извлекается из `targetColumn` (часть после последней точки, если передан префикс вида `contracts.contract_id`).
+3. Если целевая колонка уже есть в `currentRow` и её значение не `null` — значение возвращается сразу, **без SQL-запроса**.
+4. Если в `currentRow` нет колонки `PkColumn` или её значение `null` — возвращается `null`.
+5. Строится SQL (`BuildSql`), открывается `NpgsqlConnection`, выполняется `ExecuteScalarAsync`.
+6. Ошибки логируются, метод возвращает `null`.
 
 ## Логика BuildSql
 
-Метод [`BuildSql`](src/AggregateEventPublisher/RelationJoin.cs:202) строит SQL-запрос по следующей логике:
+Метод [`BuildSql`](../../src/AggregateEventPublisher/RelationJoin.cs) строит SQL-запрос по следующей логике:
 
 1. **Без JOIN'ов** — простой SELECT с WHERE по PK:
    ```sql
-   SELECT prime.contract_id FROM prime.contracts WHERE prime.contracts.contract_id = @id
+   SELECT {contract_id_column} FROM {schema}.{entity} WHERE {entity}.{pk_column} = @id
    ```
 
-2. **С JOIN'ами** — FROM из исходной таблицы, JOIN'ы добавляются последовательно:
-   - WHERE берётся из последнего JOIN, у которого есть `Where`
-   - Если ни у одного JOIN нет `Where` — WHERE формируется из `On` первого JOIN с заменой `{id}` → `@id`
-   ```sql
-   SELECT prime.contract_id FROM prime.payments
-   JOIN prime.accounts AS a ON a.account_id = payments.account_id
-   WHERE payments.payment_id = @id
-   ```
+2. **С JOIN'ами** — `FROM {schema}.{entity}`, затем все JOIN'ы последовательно:
+   - таблица JOIN: `{schema}.{join.Table}`; если задан `alias` — добавляется ` AS {alias}`
+   - `on` и `where` проходят через `ResolveCondition` (`{id}` → `@id`)
+   - **WHERE собирается из `where` всех JOIN'ов через `AND`** (пустые `where` пропускаются)
+   - если ни один JOIN не задаёт `where` — используется fallback `{entity}.{pk_column} = @id`
 
-## Разрешение имён колонок
+Пример с несколькими `where`:
 
-Метод [`ResolveCondition`](src/AggregateEventPublisher/RelationJoin.cs:255) заменяет плейсхолдер `{id}` на `@id` в условиях ON/WHERE.
+```sql
+SELECT contract_id FROM prime.payments
+JOIN prime.accounts AS a ON a.account_id = payments.account_id
+JOIN prime.contracts AS c ON c.contract_id = a.contract_id
+WHERE payments.payment_id = @id AND c.status = 'active' AND a.contract_id = @id
+```
+
+## Конвертация типов
+
+- [`ResolveNpgsqlDbType`](../../src/AggregateEventPublisher/RelationJoin.cs) — определяет `NpgsqlDbType` по имени типа PostgreSQL из `CdcField.Type` (`bigint`, `integer`, `smallint`, `numeric`, `real`, `double precision`, `boolean`, `text`, `character varying`, `date`, `timestamp without time zone`, `timestamp with time zone`, `jsonb`, `json`, `bytea`). Для пустого/неизвестного типа — `NpgsqlDbType.Text`.
+- [`ConvertToNativeType`](../../src/AggregateEventPublisher/RelationJoin.cs) — конвертирует `string` в нативный .NET-тип, соответствующий `NpgsqlDbType` (`long`, `int`, `short`, `decimal`, `float`, `double`, `bool`, `DateTime` через [`PostgresTimestampParser`](../../src/Shared/PostgresTimestampParser.cs)). Нестроковые значения возвращаются как есть; пустая строка → `null`; при `FormatException` возвращается исходная строка.
 
 ## Код
 
 ### RelationsLookup
 
-[`RelationsLookup`](src/AggregateEventPublisher/RelationJoin.cs) — полный исходный код сервиса.
+[`RelationsLookup`](../../src/AggregateEventPublisher/RelationJoin.cs) — исходный код сервиса (вместе с моделями `RelationEntry`, `RelationJoin`).
 
 Ключевые методы:
-- [`LookupIdAsync`](src/AggregateEventPublisher/RelationJoin.cs:68) — точка входа, `virtual` для тестирования
-- [`BuildSql`](src/AggregateEventPublisher/RelationJoin.cs:202) — построение SQL из конфигурации
-- [`ResolveNpgsqlDbType`](src/AggregateEventPublisher/RelationJoin.cs:147) — определение NpgsqlDbType по типу PostgreSQL
-- [`ConvertToNativeType`](src/AggregateEventPublisher/RelationJoin.cs:162) — конвертация string в нативный .NET тип
+
+- `LookupIdAsync` — точка входа, `virtual` для тестирования
+- `BuildSql` (internal) — построение SQL из конфигурации
+- `ResolveNpgsqlDbType` (internal static) — определение `NpgsqlDbType` по типу PostgreSQL
+- `ConvertToNativeType` (internal static) — конвертация string в нативный .NET тип
 
 ### IRelationsLookup
 
-[`IRelationsLookup`](src/AggregateEventPublisher/IRelationsLookup.cs) — интерфейс сервиса.
+[`IRelationsLookup`](../../src/AggregateEventPublisher/IRelationsLookup.cs) — интерфейс сервиса.

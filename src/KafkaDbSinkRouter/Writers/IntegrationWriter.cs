@@ -11,6 +11,11 @@ public class IntegrationWriter
     private readonly IIntegrationRepository _repository;
     private readonly ILogger<IntegrationWriter> _logger;
 
+    /// <summary>
+    /// Создаёт писатель CDC-событий.
+    /// </summary>
+    /// <param name="repository">Репозиторий IntegrationDB.</param>
+    /// <param name="logger">Логгер.</param>
     public IntegrationWriter(IIntegrationRepository repository, ILogger<IntegrationWriter> logger)
     {
         _repository = repository;
@@ -19,31 +24,52 @@ public class IntegrationWriter
 
     /// <summary>
     /// Применяет CDC-событие к IntegrationDB.
-    /// Идемпотентность: MERGE для INSERT/UPDATE, DELETE для DELETE.
+    /// Идемпотентность: INSERT через WHERE NOT EXISTS, UPDATE с fallback на INSERT, DELETE идемпотентен.
+    /// Сообщения с неизвестной операцией или пустыми данными пропускаются без логирования "synced".
     /// </summary>
+    /// <param name="message">CDC-сообщение.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
     public async Task WriteAsync(CdcMessage message, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(message);
+
         try
         {
-            switch (message.Op.ToUpperInvariant())
+            switch (message.Op?.ToUpperInvariant())
             {
                 case "INSERT":
-                    await InsertAsync(message, cancellationToken);
+                    var insertData = message.After ?? message.Before;
+                    if (insertData == null || insertData.Count == 0)
+                    {
+                        _logger.LogWarning(
+                            "Skipping INSERT for {Product}.{Entity}: no row data in CDC message",
+                            message.Product, message.Entity);
+                        return;
+                    }
+                    await _repository.InsertAsync(message.Product, message.Entity, insertData, message.Key, cancellationToken);
                     break;
 
                 case "UPDATE":
-                    await UpdateAsync(message, cancellationToken);
+                    var updateData = message.After ?? message.Before;
+                    if (updateData == null || updateData.Count == 0)
+                    {
+                        _logger.LogWarning(
+                            "Skipping UPDATE for {Product}.{Entity}: no row data in CDC message",
+                            message.Product, message.Entity);
+                        return;
+                    }
+                    await _repository.UpdateAsync(message.Product, message.Entity, updateData, message.Key, cancellationToken);
                     break;
 
                 case "DELETE":
-                    await DeleteAsync(message, cancellationToken);
+                    await _repository.DeleteAsync(message.Product, message.Entity, message.Key, cancellationToken);
                     break;
 
                 default:
                     _logger.LogWarning("Unknown operation: {Op}", message.Op);
-                    break;
+                    return;
             }
-            
+
             LogSync(message);
         }
         catch (Exception ex)
@@ -53,31 +79,10 @@ public class IntegrationWriter
         }
     }
 
-    private async Task InsertAsync(CdcMessage message, CancellationToken ct)
-    {
-        var data = message.After ?? message.Before;
-        if (data == null || data.Count == 0) return;
-
-        await _repository.InsertAsync(message.Product, message.Entity, data, message.Key, ct);
-    }
-
-    private async Task UpdateAsync(CdcMessage message, CancellationToken ct)
-    {
-        var data = message.After ?? message.Before;
-        if (data == null || data.Count == 0) return;
-
-        await _repository.UpdateAsync(message.Product, message.Entity, data, message.Key, ct);
-    }
-
-    private async Task DeleteAsync(CdcMessage message, CancellationToken ct)
-    {
-        await _repository.DeleteAsync(message.Product, message.Entity, message.Key, ct);
-    }
-
     private void LogSync(CdcMessage message)
     {
         var entityKey = string.Join(",", message.Key.Select(kvp => $"{kvp.Key}={kvp.Value?.Value}"));
-        
+
         _logger.LogInformation(
             "CDC synced: product={Product} entity={Entity} key={EntityKey} op={Op}",
             message.Product,

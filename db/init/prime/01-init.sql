@@ -69,19 +69,14 @@ $$;
 -- Permissions
 -- ============================================
 
--- prime_user is the superuser owner of all objects, no grants needed
--- Grant CONNECT on database to public (optional, for convenience)
-GRANT CONNECT ON DATABASE prime_db TO PUBLIC;
+-- prime_user — владелец данных домена (подключение и запись).
+GRANT CONNECT ON DATABASE prime_db TO prime_user;
+GRANT USAGE, CREATE ON SCHEMA prime TO prime_user;
+GRANT ALL ON ALL TABLES IN SCHEMA prime TO prime_user;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA prime TO prime_user;
 
--- Grant USAGE on schema prime
-GRANT USAGE ON SCHEMA prime TO PUBLIC;
+-- DEFAULT PRIVILEGES for future objects
+ALTER DEFAULT PRIVILEGES IN SCHEMA prime GRANT ALL ON TABLES TO prime_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA prime GRANT ALL ON SEQUENCES TO prime_user;
 
--- Grant ALL on all tables in schema prime
-GRANT ALL ON ALL TABLES IN SCHEMA prime TO PUBLIC;
-
--- Grant ALL on all sequences in schema prime
-GRANT ALL ON ALL SEQUENCES IN SCHEMA prime TO PUBLIC;
-
--- Grant DEFAULT PRIVILEGES for future objects
-ALTER DEFAULT PRIVILEGES IN SCHEMA prime GRANT ALL ON TABLES TO PUBLIC;
-ALTER DEFAULT PRIVILEGES IN SCHEMA prime GRANT ALL ON SEQUENCES TO PUBLIC;
+-- cdc_reader получает только SELECT (гранты выдаются в 02-cdc-user.sql).

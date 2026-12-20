@@ -6,27 +6,36 @@ E2E (End-to-End) тесты проверяют полный путь данны�
 
 ```
 PostgreSQL (prime_db)
-    → WAL (Change Data Capture)
+    → WAL (Change Data Capture, pgoutput)
         → PrimeCdcRouter
-            → Kafka (prime.cdc topic)
+            → Kafka (prime.cdc)
                 → KafkaDbSinkRouter
                     → IntegrationDB (MSSQL)
-                        
+
     → AggregateEventPublisher
         → contract.events
 ```
+
+Проблемные сообщения обоих consumer'ов попадают в DLQ-топик `prime.cdc.dlq`.
 
 ## Запуск
 
 ### 1. Запуск сервисов
 
 ```bash
-# Запустить все сервисы
-docker-compose up -d
+# Запустить инфраструктуру (PostgreSQL, MSSQL, Kafka, Kafka UI и init-сервисы)
+docker compose up -d
 
-# Проверить статус
-docker-compose ps
+# Проверить статус (integration-init и kafka-init должны завершиться с кодом 0)
+docker compose ps
 ```
+
+One-shot сервисы `integration-init` и `kafka-init` создают:
+
+- БД `integration`, схемы `prime` и `cdc`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments` и `cdc.processed_messages`
+- топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq`
+
+Затем запустите .NET-сервисы (`PrimeCdcRouter`, `KafkaDbSinkRouter`, при необходимости `AggregateEventPublisher`).
 
 ### 2. Запуск E2E тестов (PowerShell)
 
@@ -41,44 +50,50 @@ docker-compose ps
 .\scripts\e2e-test.ps1 -SkipCleanup
 ```
 
+Скрипт ожидает propagation с retry: 15 попыток по 2 секунды (до 30 секунд на операцию).
+
 ## Тесты
 
 ### INSERT Test
 
 1. Вставляет запись в `prime.contracts` (PostgreSQL)
 2. Ожидает CDC propagation (с retry до 30 секунд)
-3. Проверяет что данные появились в IntegrationDB (MSSQL)
+3. Проверяет, что данные появились в IntegrationDB (MSSQL, `prime.contracts`)
 
 ### UPDATE Test
 
 1. Вставляет запись со статусом `pending`
 2. Обновляет статус на `active`
 3. Ожидает CDC propagation (с retry до 30 секунд)
-4. Проверяет что обновление применилось в IntegrationDB
+4. Проверяет, что обновление применилось в IntegrationDB (`status='active'`)
 
 ### DELETE Test
 
 1. Вставляет запись
-2. Удаляет запись
-3. Ожидает CDC propagation (с retry до 30 секунд)
-4. Проверяет что DELETE обработан (через логи)
+2. Дожидается, что INSERT дошёл до IntegrationDB (`COUNT(*) > 0`) — иначе DELETE мог бы прийти раньше INSERT
+3. Удаляет запись в PostgreSQL
+4. Ожидает CDC propagation (с retry до 30 секунд) и проверяет, что `COUNT(*) = 0` в IntegrationDB
 
 ## Требования
 
 - **Docker Desktop** — запущен
-- **.NET SDK** — для сборки сервисов (опционально)
+- **.NET SDK** — для сборки и запуска сервисов
 
-## Connection Strings
+## Connection Strings и порты
 
 | Сервис | Host | Port | Database | User |
 |--------|------|------|----------|------|
 | prime-db | localhost | 5433 | prime_db | prime_user |
-| kafka | localhost | 9092 | - | - |
+| kafka (с хоста / для .NET-сервисов) | localhost | 9094 | - | - |
+| kafka (внутри Docker-сети) | kafka | 9092 | - | - |
+| kafka-ui | localhost | 8080 | - | - |
 | integration-db | localhost | 1433 | integration | sa |
+
+> `PLAINTEXT_HOST` слушает `127.0.0.1:9094` (для сервисов на хосте), `PLAINTEXT` — `kafka:9092` (для контейнеров и `kafka-init`).
 
 ## Очистка
 
-Тестовые данные автоматически очищаются после выполнения. Чтобы отключить очистку:
+Тестовые данные автоматически очищаются после выполнения (`DELETE FROM prime.contracts WHERE product_code LIKE 'E2E_%'`). Чтобы отключить очистку:
 
 ```powershell
 .\scripts\e2e-test.ps1 -SkipCleanup
@@ -90,31 +105,33 @@ docker-compose ps
 
 ```bash
 # Остановить и удалить все контейнеры
-docker-compose down
+docker compose down
 
 # Удалить volumes (внимание: данные будут удалены!)
-docker-compose down -v
+docker compose down -v
 
 # Запустить заново
-docker-compose up -d
+docker compose up -d
 ```
 
 ### Тесты не находят данные в IntegrationDB
 
-- Убедитесь что все сервисы запущены: `docker-compose ps`
-- Проверьте логи: `docker-compose logs`
-- Проверьте что CDC-сервисы (PrimeCdcRouter, KafkaDbSinkRouter) запущены
+- Убедитесь, что все сервисы запущены: `docker compose ps`
+- Проверьте логи: `docker compose logs`
+- Проверьте, что CDC-сервисы (PrimeCdcRouter, KafkaDbSinkRouter) запущены
+- Проверьте DLQ-топик `prime.cdc.dlq` (в Kafka UI на http://localhost:8080) на наличие ошибок обработки
+- Проверьте таблицу дедупликации `integration.dbo` → `cdc.processed_messages`
 
 ### Ошибки подключения к PostgreSQL
 
 ```bash
-# Проверить что PostgreSQL готов
+# Проверить, что PostgreSQL готов
 docker exec prime-db pg_isready -U prime_user -d prime_db
 ```
 
 ### Ошибки подключения к MSSQL
 
 ```bash
-# Проверить что MSSQL готов
+# Проверить, что MSSQL готов
 docker exec integration-db /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'IntegrationPass123!' -Q 'SELECT 1' -C
 ```

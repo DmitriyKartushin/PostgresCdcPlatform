@@ -8,22 +8,57 @@ using YamlDotNet.Serialization;
 
 namespace AggregateEventPublisher;
 
+/// <summary>
+/// Описание JOIN'а для поиска целевой колонки в связанной таблице.
+/// </summary>
 public class RelationJoin
 {
+    /// <summary>
+    /// Имя таблицы, к которой выполняется JOIN.
+    /// </summary>
     public string Table { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Алиас таблицы в JOIN (опционально).
+    /// </summary>
     public string? Alias { get; set; }
+
+    /// <summary>
+    /// Условие ON (может содержать плейсхолдер {id}).
+    /// </summary>
     public string On { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Дополнительное условие WHERE (может содержать плейсхолдер {id}).
+    /// </summary>
     public string? Where { get; set; }
 }
 
+/// <summary>
+/// Правило поиска целевой колонки (например, contract_id) для сущности.
+/// </summary>
 public class RelationEntry
 {
+    /// <summary>
+    /// Целевая колонка, содержащая ID агрегата.
+    /// </summary>
     [YamlMember(Alias = "contract_id_column")]
     public string TargetColumn { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Первичный ключ исходной таблицы.
+    /// </summary>
     public string PkColumn { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Список JOIN'ов для построения SQL-запроса.
+    /// </summary>
     public List<RelationJoin> Joins { get; set; } = new();
 }
 
+/// <summary>
+/// Находит ID агрегата (например, contract_id) для CDC-записи через SQL-запрос с JOIN'ами.
+/// </summary>
 public class RelationsLookup : IRelationsLookup
 {
     private readonly Dictionary<string, RelationEntry> _relations;
@@ -53,6 +88,13 @@ public class RelationsLookup : IRelationsLookup
         { "bytea", NpgsqlDbType.Bytea },
     };
 
+    /// <summary>
+    /// Создаёт сервис поиска ID агрегата.
+    /// </summary>
+    /// <param name="relations">Правила поиска по сущностям.</param>
+    /// <param name="connectionString">Строка подключения к PostgreSQL.</param>
+    /// <param name="schema">Схема PostgreSQL, в которой находятся таблицы.</param>
+    /// <param name="logger">Логгер.</param>
     public RelationsLookup(
         Dictionary<string, RelationEntry> relations,
         string connectionString,
@@ -65,6 +107,15 @@ public class RelationsLookup : IRelationsLookup
         _logger = logger;
     }
 
+    /// <summary>
+    /// Возвращает ID агрегата для записи: берёт его из строки, если колонка уже присутствует,
+    /// иначе выполняет SQL-запрос с JOIN'ами по первичному ключу.
+    /// </summary>
+    /// <param name="entity">Имя сущности (таблицы).</param>
+    /// <param name="currentRow">Значения строки CDC-события.</param>
+    /// <param name="targetColumn">Имя целевой колонки (допускается префикс таблицы через точку).</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>ID агрегата или null, если найти его не удалось.</returns>
     public virtual async Task<object?> LookupIdAsync(
         string entity,
         Dictionary<string, CdcField> currentRow,
@@ -80,9 +131,9 @@ public class RelationsLookup : IRelationsLookup
         var columnName = ExtractColumnName(targetColumn);
         if (columnName != null && currentRow.TryGetValue(columnName, out var existingField) && existingField?.Value != null)
         {
-            _logger.LogDebug("{TargetColumn}={Value} already present in row for entity={Entity}, skipping SQL lookup",
-                targetColumn, existingField.Value, entity);
-            return existingField.Value;
+            _logger.LogDebug("{TargetColumn} already present in row for entity={Entity}, skipping SQL lookup",
+                targetColumn, entity);
+            return ExtractValue(existingField.Value);
         }
 
         if (!currentRow.TryGetValue(relationConfig.PkColumn, out var pkField) || pkField?.Value == null)
@@ -111,8 +162,8 @@ public class RelationsLookup : IRelationsLookup
             var result = await cmd.ExecuteScalarAsync(cancellationToken);
 
             if (result != null)
-                _logger.LogDebug("Found {TargetColumn}={Value} for entity={Entity}, pk={PkValue}",
-                    targetColumn, result, entity, pkValue);
+                _logger.LogDebug("Found {TargetColumn} for entity={Entity}, pk={PkValue}",
+                    targetColumn, entity, pkValue);
 
             return result;
         }
@@ -130,7 +181,7 @@ public class RelationsLookup : IRelationsLookup
             return je.ValueKind switch
             {
                 JsonValueKind.String => je.GetString(),
-                JsonValueKind.Number => je.TryGetInt64(out var l) ? l : je.GetDouble(),
+                JsonValueKind.Number => je.TryGetInt64(out var l) ? l : (object)je.GetDouble(),
                 JsonValueKind.True => true,
                 JsonValueKind.False => false,
                 JsonValueKind.Null => null,
@@ -144,7 +195,7 @@ public class RelationsLookup : IRelationsLookup
     /// Определяет NpgsqlDbType по имени типа PostgreSQL из CdcField.Type.
     /// Если тип не найден, возвращает NpgsqlDbType.Text (безопасный fallback).
     /// </summary>
-    private static NpgsqlDbType ResolveNpgsqlDbType(string? pgTypeName)
+    internal static NpgsqlDbType ResolveNpgsqlDbType(string? pgTypeName)
     {
         if (string.IsNullOrEmpty(pgTypeName))
             return NpgsqlDbType.Text;
@@ -159,7 +210,7 @@ public class RelationsLookup : IRelationsLookup
     /// Необходимо, т.к. WalReader сохраняет все значения как string,
     /// а Npgsql не умеет автоматически конвертировать string в числовые типы.
     /// </summary>
-    private static object? ConvertToNativeType(object? value, NpgsqlDbType dbType)
+    internal static object? ConvertToNativeType(object? value, NpgsqlDbType dbType)
     {
         if (value is not string strValue)
             return value;
@@ -199,19 +250,24 @@ public class RelationsLookup : IRelationsLookup
         return dotIndex >= 0 ? columnName[(dotIndex + 1)..] : columnName;
     }
 
-    private string BuildSql(string entity, RelationEntry config)
+    /// <summary>
+    /// Строит SQL-запрос для поиска целевой колонки.
+    /// Без JOIN'ов: SELECT target FROM schema.entity WHERE entity.pk = @id.
+    /// С JOIN'ами: FROM schema.entity + все JOIN'ы; WHERE собирается из всех join.Where через AND,
+    /// а если ни один JOIN не задаёт Where — используется entity.pk = @id.
+    /// </summary>
+    internal string BuildSql(string entity, RelationEntry config)
     {
-        var selectColumn = ResolveColumnName(config.TargetColumn);
+        var selectColumn = config.TargetColumn;
         var fromClause = $"{_schema}.{entity}";
 
         if (config.Joins.Count == 0)
         {
-            var whereColumn = $"{entity}.{config.PkColumn}";
-            return $"SELECT {selectColumn} FROM {fromClause} WHERE {whereColumn} = @id";
+            return $"SELECT {selectColumn} FROM {fromClause} WHERE {entity}.{config.PkColumn} = @id";
         }
 
-        var joinClauses = new List<string>();
-        string? whereClause = null;
+        var joinClauses = new List<string>(config.Joins.Count);
+        var whereConditions = new List<string>();
 
         foreach (var join in config.Joins)
         {
@@ -222,39 +278,20 @@ public class RelationsLookup : IRelationsLookup
             var onCondition = ResolveCondition(join.On);
             joinClauses.Add($"JOIN {joinTable} ON {onCondition}");
 
-            if (!string.IsNullOrEmpty(join.Where))
-                whereClause = ResolveCondition(join.Where);
+            if (!string.IsNullOrWhiteSpace(join.Where))
+                whereConditions.Add(ResolveCondition(join.Where));
         }
 
-        if (whereClause == null)
-        {
-            whereClause = ResolveCondition(config.Joins[0].On)
-                .Replace("{id}", "@id");
-        }
-        else
-        {
-            whereClause = whereClause.Replace("{id}", "@id");
-        }
+        if (whereConditions.Count == 0)
+            whereConditions.Add($"{entity}.{config.PkColumn} = @id");
 
-        var sql = $"SELECT {selectColumn} FROM {fromClause}";
-        if (joinClauses.Count > 0)
-            sql += " " + string.Join(" ", joinClauses);
-        sql += $" WHERE {whereClause}";
-
-        return sql;
+        return $"SELECT {selectColumn} FROM {fromClause} " +
+               $"{string.Join(" ", joinClauses)} " +
+               $"WHERE {string.Join(" AND ", whereConditions)}";
     }
 
-    private string ResolveColumnName(string columnName)
+    private static string ResolveCondition(string condition)
     {
-        if (columnName.Contains('.'))
-            return columnName;
-
-        return columnName;
-    }
-
-    private string ResolveCondition(string condition)
-    {
-        return condition.Replace("{id}", "@id");
+        return condition.Replace("{id}", "@id", StringComparison.Ordinal);
     }
 }
-

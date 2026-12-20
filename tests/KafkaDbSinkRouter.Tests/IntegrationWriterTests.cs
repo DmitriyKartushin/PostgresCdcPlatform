@@ -121,7 +121,8 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
+        var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object);
         
         var message = new CdcMessage
         {
@@ -138,6 +139,88 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
         mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
         mockRepository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+        loggerMock.Verify(
+            l => l.Log(
+                Microsoft.Extensions.Logging.LogLevel.Information,
+                It.IsAny<Microsoft.Extensions.Logging.EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task WriteAsync_InsertWithoutRowData_ShouldSkipWithoutCallingRepository()
+    {
+        // Arrange
+        var mockRepository = new Mock<IIntegrationRepository>();
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "INSERT",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            After = null,
+            Before = null
+        };
+
+        // Act
+        await writer.WriteAsync(message);
+
+        // Assert
+        mockRepository.Verify(
+            r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task WriteAsync_UpdateWithoutRowData_ShouldSkipWithoutCallingRepository()
+    {
+        // Arrange
+        var mockRepository = new Mock<IIntegrationRepository>();
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "UPDATE",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            After = null,
+            Before = null
+        };
+
+        // Act
+        await writer.WriteAsync(message);
+
+        // Assert
+        mockRepository.Verify(
+            r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task WriteAsync_WhenRepositoryThrows_ShouldRethrow()
+    {
+        // Arrange
+        var mockRepository = new Mock<IIntegrationRepository>();
+        mockRepository
+            .Setup(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("db error"));
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "DELETE",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } }
+        };
+
+        // Act & Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.WriteAsync(message));
     }
 
     [Fact]

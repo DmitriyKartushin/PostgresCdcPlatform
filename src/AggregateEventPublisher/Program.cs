@@ -1,6 +1,6 @@
 using AggregateEventPublisher;
 using AggregateEventPublisher.Config;
-using Microsoft.Extensions.Logging;
+using Shared;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -13,6 +13,7 @@ try
     if (!File.Exists(yamlPath))
     {
         Console.Error.WriteLine("Configuration file not found: {0}", yamlPath);
+        Environment.ExitCode = 1;
         return;
     }
 
@@ -22,43 +23,67 @@ try
         .WithNamingConvention(UnderscoredNamingConvention.Instance)
         .Build();
 
-    var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent);
+    var yamlRoot = deserializer.Deserialize<Dictionary<string, object>>(yamlContent)
+                   ?? new Dictionary<string, object>();
 
     var serializer = new SerializerBuilder()
         .Build();
 
     // Load aggregate settings from YAML
-    var aggregateType = "contract";
-    var aggregateIdColumn = "contract_id";
+    var aggregateSettings = new AggregateSettings();
     if (yamlRoot.TryGetValue("aggregate", out var aggregateObj) && aggregateObj != null)
     {
         var aggregateYaml = serializer.Serialize(aggregateObj);
-        var aggregateSettings = deserializer.Deserialize<AggregateSettings>(aggregateYaml);
-        if (aggregateSettings != null)
-        {
-            aggregateType = aggregateSettings.Type;
-            aggregateIdColumn = aggregateSettings.IdColumn;
-        }
+        aggregateSettings = deserializer.Deserialize<AggregateSettings>(aggregateYaml) ?? new AggregateSettings();
+    }
+
+    if (string.IsNullOrWhiteSpace(aggregateSettings.Type) || string.IsNullOrWhiteSpace(aggregateSettings.IdColumn))
+    {
+        Console.Error.WriteLine("aggregate.type and aggregate.id_column must not be empty in appsettings.yaml");
+        Environment.ExitCode = 1;
+        return;
     }
 
     // Load relations from YAML
     if (!yamlRoot.TryGetValue("relations", out var relationsObj) || relationsObj == null)
     {
         Console.Error.WriteLine("relations section is missing in appsettings.yaml");
+        Environment.ExitCode = 1;
         return;
     }
     var relationsYaml = serializer.Serialize(relationsObj);
     var relationsDict = deserializer.Deserialize<Dictionary<string, RelationEntry>>(relationsYaml)
         ?? new Dictionary<string, RelationEntry>();
 
+    var relationsError = ValidateRelations(relationsDict);
+    if (relationsError != null)
+    {
+        Console.Error.WriteLine("Invalid relations configuration: {0}", relationsError);
+        Environment.ExitCode = 1;
+        return;
+    }
+
     // Load infrastructure settings from appsettings.json via IConfiguration
-    var connectionString = builder.Configuration.GetSection("AggregateEventPublisher:ConnectionString").Value
-        ?? throw new InvalidOperationException("AggregateEventPublisher:ConnectionString is missing in appsettings.json");
+    var connectionString = builder.Configuration.GetSection("AggregateEventPublisher:ConnectionString").Value;
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        Console.Error.WriteLine("AggregateEventPublisher:ConnectionString is missing in appsettings.json");
+        Environment.ExitCode = 1;
+        return;
+    }
 
     var schema = builder.Configuration.GetSection("AggregateEventPublisher:Schema").Value ?? "public";
 
     var kafkaSettings = new KafkaSettings();
     builder.Configuration.GetSection("AggregateEventPublisher:Kafka").Bind(kafkaSettings);
+
+    var kafkaError = ValidateKafkaSettings(kafkaSettings);
+    if (kafkaError != null)
+    {
+        Console.Error.WriteLine("Invalid Kafka configuration: {0}", kafkaError);
+        Environment.ExitCode = 1;
+        return;
+    }
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);
@@ -79,11 +104,29 @@ try
             logger);
     });
 
+    builder.Services.AddSingleton<IDeduplicationStore>(sp =>
+    {
+        var logger = sp.GetRequiredService<ILogger<PostgresDeduplicationStore>>();
+        return new PostgresDeduplicationStore(connectionString, logger);
+    });
+
+    builder.Services.AddSingleton<IDeadLetterPublisher>(sp =>
+    {
+        var settings = sp.GetRequiredService<KafkaSettings>();
+        var logger = sp.GetRequiredService<ILogger<KafkaDeadLetterPublisher>>();
+        return new KafkaDeadLetterPublisher(
+            settings.BootstrapServers,
+            settings.DlqTopic,
+            logger);
+    });
+
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
         var relationsLookup = sp.GetRequiredService<IRelationsLookup>();
         var eventPublisher = sp.GetRequiredService<IEventPublisher>();
+        var deduplicationStore = sp.GetRequiredService<IDeduplicationStore>();
+        var deadLetterPublisher = sp.GetRequiredService<IDeadLetterPublisher>();
         var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
         return new CdcConsumerService(
             settings.BootstrapServers,
@@ -91,8 +134,10 @@ try
             settings.Topics,
             relationsLookup,
             eventPublisher,
-            aggregateType,
-            aggregateIdColumn,
+            deduplicationStore,
+            deadLetterPublisher,
+            aggregateSettings.Type,
+            aggregateSettings.IdColumn,
             logger);
     });
 
@@ -103,5 +148,50 @@ try
 }
 catch (Exception ex)
 {
-    Console.Error.WriteLine("AggregateEventPublisher terminated unexpectedly: {0}", ex.Message);
+    Console.Error.WriteLine("AggregateEventPublisher terminated unexpectedly: {0}", ex);
+    Environment.ExitCode = 1;
+}
+
+static string? ValidateKafkaSettings(KafkaSettings settings)
+{
+    if (string.IsNullOrWhiteSpace(settings.BootstrapServers))
+        return "AggregateEventPublisher:Kafka:BootstrapServers must not be empty";
+
+    if (string.IsNullOrWhiteSpace(settings.GroupId))
+        return "AggregateEventPublisher:Kafka:GroupId must not be empty";
+
+    if (settings.Topics == null || settings.Topics.Count == 0 || settings.Topics.Any(string.IsNullOrWhiteSpace))
+        return "AggregateEventPublisher:Kafka:Topics must contain at least one topic";
+
+    if (string.IsNullOrWhiteSpace(settings.OutputTopic))
+        return "AggregateEventPublisher:Kafka:OutputTopic must not be empty";
+
+    if (string.IsNullOrWhiteSpace(settings.DlqTopic))
+        return "AggregateEventPublisher:Kafka:DlqTopic must not be empty";
+
+    return null;
+}
+
+static string? ValidateRelations(Dictionary<string, RelationEntry> relations)
+{
+    if (relations.Count == 0)
+        return "relations section must contain at least one entity";
+
+    foreach (var (entity, entry) in relations)
+    {
+        if (string.IsNullOrWhiteSpace(entry.TargetColumn))
+            return $"relations.{entity}.contract_id_column must not be empty";
+        if (string.IsNullOrWhiteSpace(entry.PkColumn))
+            return $"relations.{entity}.pk_column must not be empty";
+
+        foreach (var join in entry.Joins)
+        {
+            if (string.IsNullOrWhiteSpace(join.Table))
+                return $"relations.{entity}.joins[].table must not be empty";
+            if (string.IsNullOrWhiteSpace(join.On))
+                return $"relations.{entity}.joins[].on must not be empty";
+        }
+    }
+
+    return null;
 }

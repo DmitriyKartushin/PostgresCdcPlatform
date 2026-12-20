@@ -1,28 +1,17 @@
 using Confluent.Kafka;
 using Npgsql;
+using Npgsql.Replication;
+using Npgsql.Replication.PgOutput;
+using Npgsql.Replication.PgOutput.Messages;
 using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
 
 namespace IntegrationTests;
 
 /// <summary>
-/// Integration tests for CDC pipeline using Docker containers.
-/// 
-/// Сценарий тестирования (описание для всех):
-/// ============================================
-/// 
-/// Платформа CDC (Change Data Capture) автоматически отслеживает изменения в базах данных
-/// и передаёт их в Kafka для дальнейшей обработки. Это позволяет разным системам
-/// получать актуальные данные без прямой нагрузки на основные базы.
-/// 
-/// Как это работает (на примере оформления страхового полиса):
-/// 
-/// 1. Менеджер создаёт договор в системе Prime (PostgreSQL база данных)
-/// 2. CDC-сервис мгновенно фиксирует изменение и отправляет уведомление в Kafka
-/// 3. Sink-сервис получает уведомление и обновляет интеграционную базу (MSSQL)
-/// 4. Внешние системы получают обновлённые данные через contract.events
-/// 
-/// Результат: все системы работают с актуальными данными с задержкой менее 1 секунды.
+/// Интеграционные тесты CDC-пайплайна на реальных Docker-контейнерах PostgreSQL и Kafka.
+/// Проверяют создание схемы, publication, сериализацию CDC-сообщений,
+/// работу Kafka producer/consumer и получение INSERT-событий через logical replication (pgoutput).
 /// </summary>
 public class CdcIntegrationTests : IAsyncLifetime
 {
@@ -34,18 +23,15 @@ public class CdcIntegrationTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        // Start PostgreSQL container
-        _postgresContainer = new PostgreSqlBuilder()
-            .WithImage("postgres:16")
+        // PostgreSQL запускается с wal_level=logical, чтобы работала логическая репликация (pgoutput)
+        _postgresContainer = new PostgreSqlBuilder("postgres:16")
             .WithDatabase(DatabaseName)
             .WithUsername(Username)
             .WithPassword(Password)
-            .WithEnvironment("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .WithCommand("-c", "wal_level=logical")
             .Build();
 
-        // Start Kafka container
-        _kafkaContainer = new KafkaBuilder()
-            .WithImage("confluentinc/cp-kafka:7.6.1")
+        _kafkaContainer = new KafkaBuilder("confluentinc/cp-kafka:7.6.1")
             .WithEnvironment("KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
             .WithEnvironment("KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
             .WithEnvironment("KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR", "1")
@@ -58,20 +44,17 @@ public class CdcIntegrationTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         if (_postgresContainer is not null)
-            await _postgresContainer.StopAsync();
+            await _postgresContainer.DisposeAsync();
 
         if (_kafkaContainer is not null)
-            await _kafkaContainer.StopAsync();
+            await _kafkaContainer.DisposeAsync();
     }
 
     // ========================================================================
     // ТЕСТ 1: Создание базы данных и таблиц
     // ========================================================================
-    // Назначение: Проверяет что PostgreSQL контейнер корректно запускается
+    // Назначение: Проверяет, что PostgreSQL-контейнер корректно запускается
     // и позволяет создавать схемы, таблицы и вставлять данные.
-    //
-    // Бизнес-сценарий: При первом запуске системы администратор создаёт
-    // структуру базы данных для хранения договоров и платежей.
     // ========================================================================
     [Fact]
     public async Task CreateDatabaseAndTable_ShouldSucceed()
@@ -106,10 +89,10 @@ public class CdcIntegrationTests : IAsyncLifetime
             """, conn);
         var rowsAffected = await insertCmd.ExecuteNonQueryAsync();
 
-        // Assert: Проверяем что вставились все 3 строки (1 договор + 1 платёж × 2 INSERT)
+        // Assert: Проверяем, что вставились обе строки
         Assert.Equal(2, rowsAffected);
 
-        // Проверяем что данные успешно сохранены
+        // Проверяем, что данные успешно сохранены
         await using var selectCmd = new NpgsqlCommand("SELECT COUNT(*) FROM prime.contracts", conn);
         var count = Convert.ToInt32(await selectCmd.ExecuteScalarAsync());
         Assert.Equal(1, count);
@@ -118,16 +101,8 @@ public class CdcIntegrationTests : IAsyncLifetime
     // ========================================================================
     // ТЕСТ 2: Создание publication для CDC
     // ========================================================================
-    // Назначение: Проверяет что PostgreSQL может создавать publication,
-    // которые необходимы для CDC (Change Data Capture).
-    //
-    // Бизнес-сценарий: Для работы CDC система должна уметь "слушать" изменения
-    // в базе данных в реальном времени. Publication определяет какие таблицы
-    // будут отслеживаться для репликации.
-    //
-    // ПРИМЕЧАНИЕ: Replication slot требует wal_level=logical (настраивается
-    // при запуске PostgreSQL контейнера). В docker-compose.yml сервис prime-db
-    // уже настроен с wal_level=logical.
+    // Назначение: Проверяет, что PostgreSQL может создавать publication,
+    // необходимые для CDC (Change Data Capture).
     // ========================================================================
     [Fact]
     public async Task CdcPublication_ShouldBeCreated()
@@ -166,7 +141,7 @@ public class CdcIntegrationTests : IAsyncLifetime
             """, conn);
         await createPublicationCmd.ExecuteNonQueryAsync();
 
-        // Проверяем что publication создана
+        // Проверяем, что publication создана
         await using var checkPublicationCmd = new NpgsqlCommand("""
             SELECT pubname FROM pg_publication WHERE pubname = 'cdc_test_pub';
             """, conn);
@@ -178,36 +153,27 @@ public class CdcIntegrationTests : IAsyncLifetime
     }
 
     // ========================================================================
-    // ТЕСТ 3: Сериализация CDC сообщений
+    // ТЕСТ 3: Сериализация CDC-сообщений
     // ========================================================================
-    // Назначение: Проверяет что CDC сообщения корректно сериализуются в JSON
-    // и могут быть десериализованы обратно.
-    //
-    // Бизнес-сценарий: Когда менеджер меняет статус договора с "pending" на "active",
-    // эта информация преобразуется в стандартный формат JSON и отправляется в Kafka.
-    // Все подписчики (Sink, AggregateEventPublisher) получают этот JSON и обрабатывают.
-    //
-    // Формат CDC сообщения:
-    // {
-    //   "product": "prime",           // Продуктовый домен
-    //   "entity": "contracts",        // Таблица источника
-    //   "op": "INSERT",               // Операция: INSERT/UPDATE/DELETE
-    //   "key": { "contract_id": 1 },  // Ключ записи
-    //   "after": { ... },             // Данные после изменения
-    //   "ts_ms": 1715012345678        // Временная метка
-    // }
+    // Назначение: Проверяет, что CDC-сообщения корректно сериализуются в JSON
+    // в каноническом формате (CdcField = {"value": ..., "type": ...}).
     // ========================================================================
     [Fact]
-    public async Task CdcMessageSerialization_ShouldWork()
+    public void CdcMessageSerialization_ShouldWork()
     {
-        // Arrange: Создаём пример CDC сообщения
+        // Arrange: Создаём пример CDC-сообщения
         var message = new
         {
             product = "prime",
             entity = "contracts",
             op = "INSERT",
-            key = new { contract_id = 1 },
-            after = new { contract_id = 1, product_code = "Prime.Family", status = "active" },
+            key = new { contract_id = new { value = 1, type = "bigint" } },
+            after = new
+            {
+                contract_id = new { value = 1, type = "bigint" },
+                product_code = new { value = "Prime.Family", type = "character varying" },
+                status = new { value = "active", type = "character varying" }
+            },
             ts_ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -215,22 +181,19 @@ public class CdcIntegrationTests : IAsyncLifetime
         var json = System.Text.Json.JsonSerializer.Serialize(message);
         var deserialized = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonDocument>(json);
 
-        // Assert: Проверяем что данные сохранились корректно
+        // Assert: Проверяем, что данные сохранились корректно
         Assert.NotNull(deserialized);
         Assert.Equal("prime", deserialized!.RootElement.GetProperty("product").GetString());
         Assert.Equal("contracts", deserialized.RootElement.GetProperty("entity").GetString());
         Assert.Equal("INSERT", deserialized.RootElement.GetProperty("op").GetString());
+        Assert.Equal(1, deserialized.RootElement.GetProperty("after").GetProperty("contract_id").GetProperty("value").GetInt64());
     }
 
     // ========================================================================
     // ТЕСТ 4: Kafka Producer/Consumer
     // ========================================================================
-    // Назначение: Проверяет что сообщения успешно отправляются в Kafka
+    // Назначение: Проверяет, что сообщения успешно отправляются в Kafka
     // и могут быть прочитаны потребителями.
-    //
-    // Бизнес-сценарий: CDC-сообщения попадают в Kafka-топик (например, "prime.cdc").
-    // Все сервисы-потребители (Sink, AggregateEventPublisher) подписаны на этот топик
-    // и получают сообщения в реальном времени.
     // ========================================================================
     [Fact]
     public async Task KafkaProducerConsumer_ShouldWork()
@@ -244,72 +207,112 @@ public class CdcIntegrationTests : IAsyncLifetime
             Acks = Acks.All
         };
 
-        // Act: Создаём и отправляем сообщение
         using var producer = new ProducerBuilder<string, string>(producerConfig).Build();
-        
         var message = new Message<string, string>
         {
             Key = "test-key",
             Value = "{\"product\":\"prime\",\"entity\":\"contracts\",\"op\":\"INSERT\"}"
         };
 
+        // Act: Отправляем сообщение
         var result = await producer.ProduceAsync(topic, message);
 
-        // Assert: Проверяем что сообщение успешно отправлено
+        // Assert: Проверяем, что сообщение успешно отправлено
         Assert.NotNull(result);
+        Assert.Equal(topic, result.Topic);
     }
 
     // ========================================================================
-    // ТЕСТ 5: Полный поток CDC (Create → Insert → Verify)
+    // ТЕСТ 5: Полный поток CDC (Publication → Insert → pgoutput)
     // ========================================================================
-    // Назначение: Эмулирует полный цикл CDC: создание таблицы → вставка данных → проверка.
-    //
-    // Бизнес-сценарий: 
-    // 1. Администратор создаёт новую таблицу для тестирования
-    // 2. Менеджер вносит данные (2 записи: test1 и test2)
-    // 3. Система CDC фиксирует изменения и обновляет все подписчики
-    //
-    // Результат: Все системы (IntegrationDB, внешние API) получают актуальные данные.
+    // Назначение: Проверяет, что INSERT-события реально попадают в поток
+    // логической репликации PostgreSQL (pgoutput) и могут быть прочитаны
+    // так же, как их читает PrimeCdcRouter.
     // ========================================================================
     [Fact]
     public async Task FullCdcFlow_ShouldCaptureInsert()
     {
-        // Arrange & Act: Подключаемся к PostgreSQL
+        // Arrange: Подключаемся к PostgreSQL
         using var conn = new NpgsqlConnection(_postgresContainer!.GetConnectionString());
         await conn.OpenAsync();
 
-        // Создаём схему
-        await using var createSchemaCmd = new NpgsqlCommand("CREATE SCHEMA IF NOT EXISTS prime", conn);
-        await createSchemaCmd.ExecuteNonQueryAsync();
-
-        // Создаём тестовую таблицу
-        await using var createTableCmd = new NpgsqlCommand("""
-            DROP TABLE IF EXISTS prime.test_data;
+        // Создаём схему и тестовую таблицу
+        await using (var setupCmd = new NpgsqlCommand("""
+            CREATE SCHEMA IF NOT EXISTS prime;
             CREATE TABLE prime.test_data (
                 id SERIAL PRIMARY KEY,
                 name VARCHAR(100),
                 value INTEGER
             );
-            """, conn);
-        await createTableCmd.ExecuteNonQueryAsync();
-
-        // Создаём publication для CDC
-        await using var createPublicationCmd = new NpgsqlCommand("""
             CREATE PUBLICATION test_cdc_pub FOR TABLE prime.test_data;
-            """, conn);
-        await createPublicationCmd.ExecuteNonQueryAsync();
+            """, conn))
+        {
+            await setupCmd.ExecuteNonQueryAsync();
+        }
+
+        // Создаём logical replication slot с плагином pgoutput
+        await using (var slotCmd = new NpgsqlCommand(
+            "SELECT pg_create_logical_replication_slot('test_cdc_slot', 'pgoutput');", conn))
+        {
+            await slotCmd.ExecuteNonQueryAsync();
+        }
 
         // Вставляем 2 тестовые записи
-        await using var insertCmd = new NpgsqlCommand("""
+        await using (var insertCmd = new NpgsqlCommand("""
             INSERT INTO prime.test_data (name, value) VALUES ('test1', 100), ('test2', 200);
-            """, conn);
-        await insertCmd.ExecuteNonQueryAsync();
+            """, conn))
+        {
+            await insertCmd.ExecuteNonQueryAsync();
+        }
 
-        // Verify: Проверяем что данные успешно сохранены
-        await using var selectCmd = new NpgsqlCommand("SELECT COUNT(*) FROM prime.test_data", conn);
-        var count = Convert.ToInt32(await selectCmd.ExecuteScalarAsync());
+        // Act: Читаем поток изменений через logical replication (pgoutput)
+        var receivedValues = new List<int>();
 
-        // Assert: Обе записи успешно вставлены
-        Assert.Equal(2, count);
+        await using var replicationConnection = new LogicalReplicationConnection(
+            _postgresContainer.GetConnectionString());
+        await replicationConnection.Open();
+
+        var slot = new PgOutputReplicationSlot("test_cdc_slot");
+        var options = new PgOutputReplicationOptions("test_cdc_pub", PgOutputProtocolVersion.V1);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        try
+        {
+            await foreach (var msg in replicationConnection.StartReplication(slot, options, cts.Token))
+            {
+                if (msg is InsertMessage insert && insert.Relation.RelationName == "test_data")
+                {
+                    var values = new List<int>();
+                    var columnIndex = 0;
+                    await foreach (var value in insert.NewRow.WithCancellation(cts.Token))
+                    {
+                        // Колонка value — третья по порядку (id, name, value)
+                        if (columnIndex == 2 && !value.IsDBNull)
+                        {
+                            var text = await value.Get<string>(cts.Token);
+                            values.Add(int.Parse(text));
+                        }
+
+                        columnIndex++;
+                    }
+
+                    receivedValues.AddRange(values);
+                    if (receivedValues.Count >= 2)
+                        break;
+                }
+
+                replicationConnection.SetReplicationStatus(msg.WalStart);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Таймаут ожидания событий — проверим Assert ниже
+        }
+
+        // Assert: Оба INSERT пришли через logical replication
+        Assert.Equal(2, receivedValues.Count);
+        Assert.Contains(100, receivedValues);
+        Assert.Contains(200, receivedValues);
     }
 }

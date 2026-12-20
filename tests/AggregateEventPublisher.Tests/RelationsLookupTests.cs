@@ -1,18 +1,23 @@
+using System.Text.Json;
+using NpgsqlTypes;
 using Shared;
 
 namespace AggregateEventPublisher.Tests;
 
 public class RelationsLookupTests
 {
+    private const string ConnectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
+
+    private static RelationsLookup CreateLookup(Dictionary<string, RelationEntry> relations)
+    {
+        return new RelationsLookup(relations, ConnectionString, "prime", TestLogger.Create<RelationsLookup>());
+    }
+
     [Fact]
     public async Task LookupIdAsync_WithNoRelations_ShouldReturnNull()
     {
         // Arrange
-        var relations = new Dictionary<string, RelationEntry>();
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>());
         var currentRow = new Dictionary<string, CdcField> { { "payment_id", new CdcField { Value = 123 } } };
 
         // Act
@@ -33,16 +38,12 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "payment_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>()
+                    TargetColumn = "contract_id"
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var currentRow = new Dictionary<string, CdcField> { { "other_column", new CdcField { Value = 123 } } }; // payment_id отсутствует
+        var lookup = CreateLookup(relations);
+        var currentRow = new Dictionary<string, CdcField> { { "other_column", new CdcField { Value = 123 } } };
 
         // Act
         var result = await lookup.LookupIdAsync("payments", currentRow, "contract_id");
@@ -54,240 +55,243 @@ public class RelationsLookupTests
     [Fact]
     public void BuildSql_SimpleQuery_NoJoins()
     {
-        // Arrange — contracts: contract_id есть напрямую, без JOIN'ов
-        var relations = new Dictionary<string, RelationEntry>
+        // Arrange
+        var relation = new RelationEntry
         {
-            {
-                "contracts",
-                new RelationEntry
-                {
-                    PkColumn = "contract_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>()
-                }
-            }
+            PkColumn = "contract_id",
+            TargetColumn = "contract_id"
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "contracts", relation } });
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "contracts", relations["contracts"] })!;
+        var sql = lookup.BuildSql("contracts", relation);
 
         // Assert
-        Assert.Contains("SELECT", sql.ToUpperInvariant());
-        Assert.Contains("prime.contracts", sql);
-        Assert.Contains("@id", sql);
-        // Без JOIN'ов — entity.column без schema (FROM уже содержит schema)
-        Assert.Contains("contracts.contract_id = @id", sql.ToLowerInvariant());
+        Assert.StartsWith("SELECT contract_id", sql);
+        Assert.Contains("FROM prime.contracts", sql);
+        Assert.Contains("WHERE contracts.contract_id = @id", sql);
+        Assert.DoesNotContain("JOIN", sql);
     }
 
     [Fact]
     public void BuildSql_WithSingleJoin_ShouldUseEntityAsFrom()
     {
-        // Arrange — payments: один JOIN для поиска contract_id через accounts
-        var relations = new Dictionary<string, RelationEntry>
+        // Arrange
+        var relation = new RelationEntry
         {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
             {
-                "payments",
-                new RelationEntry
+                new()
                 {
-                    PkColumn = "payment_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>
-                    {
-                        new RelationJoin
-                        {
-                            Table = "accounts",
-                            Alias = "a",
-                            On = "a.account_id = payments.account_id",
-                            Where = "payments.payment_id = {id}"
-                        }
-                    }
+                    Table = "accounts",
+                    Alias = "a",
+                    On = "a.account_id = payments.account_id",
+                    Where = "payments.payment_id = {id}"
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
+        var sql = lookup.BuildSql("payments", relation);
 
         // Assert
-        // FROM всегда = schema.entity (payments)
         Assert.Contains("FROM prime.payments", sql);
-        // JOIN добавляется отдельно
         Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
-        // WHERE из Where-условия
+        Assert.Contains("WHERE payments.payment_id = @id", sql);
+        Assert.Equal(1, CountOccurrences(sql, "JOIN"));
+    }
+
+    [Fact]
+    public void BuildSql_WithWherePlaceholder_ShouldReplaceIdPlaceholder()
+    {
+        // Arrange
+        var relation = new RelationEntry
+        {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
+            {
+                new()
+                {
+                    Table = "accounts",
+                    Alias = "a",
+                    On = "a.account_id = payments.account_id",
+                    Where = "payments.payment_id = {id}"
+                }
+            }
+        };
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
+
+        // Act
+        var sql = lookup.BuildSql("payments", relation);
+
+        // Assert
+        Assert.Contains("@id", sql);
+        Assert.DoesNotContain("{id}", sql);
         Assert.Contains("payments.payment_id = @id", sql);
     }
 
     [Fact]
-    public void BuildSql_WithWhereClause_ShouldReplaceIdPlaceholder()
+    public void BuildSql_WithoutWhereClause_ShouldFallbackToEntityPk()
     {
-        // Arrange — payments: поиск contract_id через accounts
-        var relations = new Dictionary<string, RelationEntry>
+        // Arrange
+        var relation = new RelationEntry
         {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
             {
-                "payments",
-                new RelationEntry
+                new()
                 {
-                    PkColumn = "payment_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>
-                    {
-                        new RelationJoin
-                        {
-                            Table = "accounts",
-                            Alias = "a",
-                            On = "a.account_id = payments.account_id",
-                            Where = "payments.payment_id = {id}"
-                        }
-                    }
+                    Table = "accounts",
+                    Alias = "a",
+                    On = "a.account_id = payments.account_id"
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
+        var sql = lookup.BuildSql("payments", relation);
 
         // Assert
-        Assert.Contains("@id", sql);
-        Assert.DoesNotContain("{id}", sql);
-        // FROM = schema.entity (payments)
         Assert.Contains("FROM prime.payments", sql);
-        // JOIN = accounts с алиасом
         Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
-        // WHERE из Where-условия
-        Assert.Contains("payments.payment_id = @id", sql.ToLowerInvariant());
+        Assert.Contains("WHERE payments.payment_id = @id", sql);
+        // JOIN не дублирует исходную таблицу
+        Assert.DoesNotContain("FROM prime.payments JOIN prime.payments", sql);
+        Assert.Equal(1, CountOccurrences(sql, "JOIN"));
     }
 
     [Fact]
-    public void BuildSql_WithoutWhereClause_ShouldUseOnConditionAsWhere()
+    public void BuildSql_WithMultipleWhereClauses_ShouldJoinConditionsWithAnd()
     {
-        // Arrange — accounts: On содержит {id}, заменяется на @id
-        var relations = new Dictionary<string, RelationEntry>
+        // Arrange
+        var relation = new RelationEntry
         {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
             {
-                "accounts",
-                new RelationEntry
+                new()
                 {
-                    PkColumn = "account_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>
-                    {
-                        new RelationJoin
-                        {
-                            Table = "accounts",
-                            On = "accounts.account_id = {id}"
-                        }
-                    }
+                    Table = "accounts",
+                    Alias = "a",
+                    On = "a.account_id = payments.account_id",
+                    Where = "payments.payment_id = {id}"
+                },
+                new()
+                {
+                    Table = "contracts",
+                    Alias = "c",
+                    On = "c.contract_id = a.contract_id",
+                    Where = "c.status = 'active' AND a.contract_id = {id}"
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "accounts", relations["accounts"] })!;
+        var sql = lookup.BuildSql("payments", relation);
 
         // Assert
-        Assert.Contains("@id", sql);
+        Assert.Contains("JOIN prime.accounts AS a ON a.account_id = payments.account_id", sql);
+        Assert.Contains("JOIN prime.contracts AS c ON c.contract_id = a.contract_id", sql);
+        Assert.Contains("WHERE payments.payment_id = @id AND c.status = 'active' AND a.contract_id = @id", sql);
         Assert.DoesNotContain("{id}", sql);
-        Assert.Contains("accounts.account_id = @id", sql.ToLowerInvariant());
+        Assert.Equal(2, CountOccurrences(sql, "JOIN"));
     }
 
     [Fact]
-    public void ResolveColumnName_WithoutDot_ShouldReturnPlainColumn()
+    public void BuildSql_WithMultipleJoinsAndNoWhere_ShouldFallbackToEntityPk()
     {
         // Arrange
-        var relations = new Dictionary<string, RelationEntry>();
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-        // Act & Assert
-        // С колонкой без схемы — возвращаем как есть (схема не нужна в SELECT)
-        var result1 = (string)method!.Invoke(lookup, new object[] { "contract_id" })!;
-        Assert.Equal("contract_id", result1);
-
-        // С alias (однобуквенный) — возвращаем как есть
-        var result2 = (string)method.Invoke(lookup, new object[] { "c.contract_id" })!;
-        Assert.Equal("c.contract_id", result2);
-    }
-
-    [Fact]
-    public void ResolveColumnName_WithMultiCharPrefix_ShouldReturnAsIs()
-    {
-        // Arrange
-        var relations = new Dictionary<string, RelationEntry>();
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("ResolveColumnName", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var relation = new RelationEntry
+        {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
+            {
+                new()
+                {
+                    Table = "accounts",
+                    Alias = "a",
+                    On = "a.account_id = payments.account_id"
+                },
+                new()
+                {
+                    Table = "contracts",
+                    Alias = "c",
+                    On = "c.contract_id = a.contract_id"
+                }
+            }
+        };
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
 
         // Act
-        var result = (string)method!.Invoke(lookup, new object[] { "cogs.contract_id" })!;
+        var sql = lookup.BuildSql("payments", relation);
 
-        // Assert — multi-char prefix возвращаем как есть (это алиас или таблица.колонка)
-        Assert.Equal("cogs.contract_id", result);
+        // Assert
+        Assert.Contains("WHERE payments.payment_id = @id", sql);
+        Assert.Equal(2, CountOccurrences(sql, "JOIN"));
+    }
+
+    [Fact]
+    public void BuildSql_WithJoinWithoutAlias_ShouldNotAddAlias()
+    {
+        // Arrange
+        var relation = new RelationEntry
+        {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
+            {
+                new()
+                {
+                    Table = "accounts",
+                    On = "accounts.account_id = payments.account_id",
+                    Where = "payments.payment_id = {id}"
+                }
+            }
+        };
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
+
+        // Act
+        var sql = lookup.BuildSql("payments", relation);
+
+        // Assert
+        Assert.Contains("JOIN prime.accounts ON accounts.account_id = payments.account_id", sql);
+        Assert.DoesNotContain(" AS ", sql);
     }
 
     [Fact]
     public void BuildSql_GeneratedSql_ShouldBeValidSyntax()
     {
-        // Arrange — payments: поиск contract_id через accounts
-        var relations = new Dictionary<string, RelationEntry>
+        // Arrange
+        var relation = new RelationEntry
         {
+            PkColumn = "payment_id",
+            TargetColumn = "contract_id",
+            Joins = new List<RelationJoin>
             {
-                "payments",
-                new RelationEntry
+                new()
                 {
-                    PkColumn = "payment_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>
-                    {
-                        new RelationJoin
-                        {
-                            Table = "accounts",
-                            Alias = "a",
-                            On = "a.account_id = payments.account_id",
-                            Where = "payments.payment_id = {id}"
-                        }
-                    }
+                    Table = "accounts",
+                    Alias = "a",
+                    On = "a.account_id = payments.account_id",
+                    Where = "payments.payment_id = {id}"
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
-        var method = typeof(RelationsLookup).GetMethod("BuildSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry> { { "payments", relation } });
 
         // Act
-        var sql = (string)method!.Invoke(lookup, new object[] { "payments", relations["payments"] })!;
+        var sql = lookup.BuildSql("payments", relation);
 
         // Assert
-        // Ожидаемый SQL:
-        // SELECT contract_id FROM prime.payments
-        // JOIN prime.accounts AS a ON a.account_id = payments.account_id
-        // WHERE payments.payment_id = @id
         Assert.StartsWith("SELECT", sql);
         Assert.Contains("SELECT contract_id", sql);
         Assert.Contains("FROM prime.payments", sql);
@@ -298,7 +302,7 @@ public class RelationsLookupTests
     [Fact]
     public async Task LookupIdAsync_WithTargetColumnInRow_ShouldReturnWithoutSql()
     {
-        // Arrange — contract_id уже есть в currentRow
+        // Arrange
         var relations = new Dictionary<string, RelationEntry>
         {
             {
@@ -306,15 +310,11 @@ public class RelationsLookupTests
                 new RelationEntry
                 {
                     PkColumn = "contract_id",
-                    TargetColumn = "contract_id",
-                    Joins = new List<RelationJoin>()
+                    TargetColumn = "contract_id"
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var lookup = CreateLookup(relations);
         var currentRow = new Dictionary<string, CdcField>
         {
             { "contract_id", new CdcField { Value = 456L } },
@@ -324,14 +324,14 @@ public class RelationsLookupTests
         // Act
         var result = await lookup.LookupIdAsync("contracts", currentRow, "contract_id");
 
-        // Assert — должен вернуть 456 без SQL-запроса
+        // Assert
         Assert.Equal(456L, result);
     }
 
     [Fact]
     public async Task LookupIdAsync_WithTargetColumnInRowViaAlias_ShouldReturnWithoutSql()
     {
-        // Arrange — TargetColumn = "contracts.contract_id", но в currentRow есть "contract_id"
+        // Arrange
         var relations = new Dictionary<string, RelationEntry>
         {
             {
@@ -342,7 +342,7 @@ public class RelationsLookupTests
                     TargetColumn = "contracts.contract_id",
                     Joins = new List<RelationJoin>
                     {
-                        new RelationJoin
+                        new()
                         {
                             Table = "accounts",
                             On = "accounts.account_id = {id}"
@@ -351,10 +351,7 @@ public class RelationsLookupTests
                 }
             }
         };
-        var connectionString = "Host=localhost;Database=test;Username=postgres;Password=test";
-        var logger = TestLogger.Create<RelationsLookup>();
-
-        var lookup = new RelationsLookup(relations, connectionString, "prime", logger);
+        var lookup = CreateLookup(relations);
         var currentRow = new Dictionary<string, CdcField>
         {
             { "contract_id", new CdcField { Value = 789L } },
@@ -365,8 +362,37 @@ public class RelationsLookupTests
         // Act
         var result = await lookup.LookupIdAsync("accounts", currentRow, "contracts.contract_id");
 
-        // Assert — должен вернуть 789 без SQL-запроса
+        // Assert
         Assert.Equal(789L, result);
+    }
+
+    [Fact]
+    public async Task LookupIdAsync_WithJsonElementTargetColumn_ShouldReturnStringValue()
+    {
+        // Arrange
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            {
+                "contracts",
+                new RelationEntry
+                {
+                    PkColumn = "contract_id",
+                    TargetColumn = "contract_id"
+                }
+            }
+        };
+        var lookup = CreateLookup(relations);
+        using var doc = JsonDocument.Parse("\"123\"");
+        var currentRow = new Dictionary<string, CdcField>
+        {
+            { "contract_id", new CdcField { Value = doc.RootElement.Clone() } }
+        };
+
+        // Act
+        var result = await lookup.LookupIdAsync("contracts", currentRow, "contract_id");
+
+        // Assert
+        Assert.Equal("123", result);
     }
 
     // ===== ConvertToNativeType =====
@@ -388,14 +414,10 @@ public class RelationsLookupTests
     public void ConvertToNativeType_StringValue_ReturnsExpected(string input, string pgType, object expected)
     {
         // Arrange
-        var relations = new Dictionary<string, RelationEntry>();
-        var lookup = new RelationsLookup(relations, "", "prime", TestLogger.Create<RelationsLookup>());
-        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        var resolveMethod = typeof(RelationsLookup).GetMethod("ResolveNpgsqlDbType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        var dbType = resolveMethod!.Invoke(null, new object?[] { pgType })!;
+        var dbType = RelationsLookup.ResolveNpgsqlDbType(pgType);
 
         // Act
-        var result = method!.Invoke(null, new object?[] { input, dbType });
+        var result = RelationsLookup.ConvertToNativeType(input, dbType);
 
         // Assert
         Assert.Equal(expected, result);
@@ -404,24 +426,18 @@ public class RelationsLookupTests
     [Fact]
     public void ConvertToNativeType_NonStringValue_ReturnsAsIs()
     {
-        // Arrange
-        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-
         // Act
-        var result = method!.Invoke(null, new object?[] { 42L, NpgsqlTypes.NpgsqlDbType.Bigint });
+        var result = RelationsLookup.ConvertToNativeType(42L, NpgsqlDbType.Bigint);
 
-        // Assert — long должен вернуться как есть
+        // Assert
         Assert.Equal(42L, result);
     }
 
     [Fact]
     public void ConvertToNativeType_NullValue_ReturnsNull()
     {
-        // Arrange
-        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-
         // Act
-        var result = method!.Invoke(null, new object?[] { null, NpgsqlTypes.NpgsqlDbType.Bigint });
+        var result = RelationsLookup.ConvertToNativeType(null, NpgsqlDbType.Bigint);
 
         // Assert
         Assert.Null(result);
@@ -430,11 +446,8 @@ public class RelationsLookupTests
     [Fact]
     public void ConvertToNativeType_EmptyString_ReturnsNull()
     {
-        // Arrange
-        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-
         // Act
-        var result = method!.Invoke(null, new object?[] { "", NpgsqlTypes.NpgsqlDbType.Bigint });
+        var result = RelationsLookup.ConvertToNativeType("", NpgsqlDbType.Bigint);
 
         // Assert
         Assert.Null(result);
@@ -443,20 +456,55 @@ public class RelationsLookupTests
     [Fact]
     public void ConvertToNativeType_InvalidFormat_ReturnsOriginalString()
     {
-        // Arrange
-        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-
         // Act
-        var result = method!.Invoke(null, new object?[] { "not-a-number", NpgsqlTypes.NpgsqlDbType.Bigint });
+        var result = RelationsLookup.ConvertToNativeType("not-a-number", NpgsqlDbType.Bigint);
 
-        // Assert — при ошибке парсинга возвращаем исходную строку
+        // Assert
         Assert.Equal("not-a-number", result);
     }
+
     [Fact]
     public void ConvertToNativeType_NumericString_ReturnsDecimal()
     {
-        var method = typeof(RelationsLookup).GetMethod("ConvertToNativeType", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        var result = method!.Invoke(null, new object?[] { "3.14", NpgsqlTypes.NpgsqlDbType.Numeric });
+        // Act
+        var result = RelationsLookup.ConvertToNativeType("3.14", NpgsqlDbType.Numeric);
+
+        // Assert
         Assert.Equal(3.14m, result);
+    }
+
+    [Theory]
+    [InlineData("bigint", NpgsqlDbType.Bigint)]
+    [InlineData("INTEGER", NpgsqlDbType.Integer)]
+    [InlineData("timestamp with time zone", NpgsqlDbType.TimestampTz)]
+    [InlineData("jsonb", NpgsqlDbType.Jsonb)]
+    public void ResolveNpgsqlDbType_KnownType_ReturnsExpected(string pgType, NpgsqlDbType expected)
+    {
+        // Act
+        var result = RelationsLookup.ResolveNpgsqlDbType(pgType);
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void ResolveNpgsqlDbType_UnknownOrEmptyType_ReturnsText()
+    {
+        // Act & Assert
+        Assert.Equal(NpgsqlDbType.Text, RelationsLookup.ResolveNpgsqlDbType(null));
+        Assert.Equal(NpgsqlDbType.Text, RelationsLookup.ResolveNpgsqlDbType("unknown_type"));
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
     }
 }

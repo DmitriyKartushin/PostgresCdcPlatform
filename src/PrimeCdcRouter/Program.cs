@@ -1,6 +1,7 @@
 using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
+using PrimeCdcRouter.Mapping;
 using PrimeCdcRouter.WAL;
 
 try
@@ -9,6 +10,24 @@ try
 
     var cdcSettings = new CdcSettings();
     builder.Configuration.Bind(cdcSettings);
+
+    var validationError = ValidateSettings(cdcSettings);
+    if (validationError != null)
+    {
+        Console.Error.WriteLine($"Invalid configuration: {validationError}");
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    var mappingPath = Path.IsPathRooted(cdcSettings.MappingFilePath)
+        ? cdcSettings.MappingFilePath
+        : Path.Combine(AppContext.BaseDirectory, cdcSettings.MappingFilePath);
+    if (!File.Exists(mappingPath))
+    {
+        Console.Error.WriteLine($"Mapping file not found: {mappingPath}");
+        Environment.ExitCode = 1;
+        return;
+    }
 
     builder.Services.AddSingleton(cdcSettings);
 
@@ -25,7 +44,7 @@ try
         var settings = sp.GetRequiredService<CdcSettings>();
         var logger = sp.GetRequiredService<ILogger<MappingResolver>>();
 
-        var loader = new MappingLoader(settings.MappingFilePath);
+        var loader = new MappingLoader(mappingPath);
         var root = loader.Load();
 
         return new MappingResolver(root.Mapping, logger);
@@ -53,5 +72,29 @@ try
 }
 catch (Exception ex)
 {
-    Console.WriteLine($"Fatal error: {ex}");
+    Console.Error.WriteLine($"Fatal error: {ex}");
+    Environment.ExitCode = 1;
+}
+
+static string? ValidateSettings(CdcSettings settings)
+{
+    if (string.IsNullOrWhiteSpace(settings.ConnectionStrings.Postgres))
+        return "ConnectionStrings:Postgres must not be empty";
+
+    if (string.IsNullOrWhiteSpace(settings.Kafka.BootstrapServers))
+        return "Kafka:BootstrapServers must not be empty";
+
+    if (string.IsNullOrWhiteSpace(settings.Replication.SlotName))
+        return "Replication:SlotName must not be empty";
+
+    if (string.IsNullOrWhiteSpace(settings.Replication.PublicationName))
+        return "Replication:PublicationName must not be empty";
+
+    if (!string.Equals(settings.Replication.Plugin, "pgoutput", StringComparison.OrdinalIgnoreCase))
+        return $"Replication:Plugin must be 'pgoutput' (actual: '{settings.Replication.Plugin}')";
+
+    if (string.IsNullOrWhiteSpace(settings.MappingFilePath))
+        return "MappingFilePath must not be empty";
+
+    return null;
 }

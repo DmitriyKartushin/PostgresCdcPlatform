@@ -171,6 +171,25 @@ public class CdcSerializerTests
     }
 
     [Fact]
+    public void Serialize_ShouldNotWriteTableAlias()
+    {
+        // Arrange
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Table = "contracts",
+            Op = "INSERT"
+        };
+
+        // Act
+        var json = CdcSerializer.Serialize(message);
+
+        // Assert
+        Assert.Contains("\"entity\":\"contracts\"", json);
+        Assert.DoesNotContain("\"table\"", json);
+    }
+
+    [Fact]
     public void Deserialize_WithComplexKey_ShouldWork()
     {
         // Arrange

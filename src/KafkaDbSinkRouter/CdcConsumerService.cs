@@ -7,6 +7,7 @@ namespace KafkaDbSinkRouter;
 
 /// <summary>
 /// Читает CDC-события из Kafka и записывает в Integration Database.
+/// Использует ручной коммит offset, дедупликацию и DLQ для проблемных сообщений.
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
@@ -18,39 +19,60 @@ public class CdcConsumerService : BackgroundService
 
     private readonly IConsumer<string, string> _consumer;
     private readonly IntegrationWriter _integrationWriter;
+    private readonly IDeduplicationStore _deduplicationStore;
+    private readonly IDeadLetterPublisher _deadLetterPublisher;
     private readonly ILogger<CdcConsumerService> _logger;
     private readonly List<string> _topics;
 
+    /// <summary>
+    /// Создаёт консьюмер CDC-событий.
+    /// </summary>
+    /// <param name="bootstrapServers">Адреса брокеров Kafka.</param>
+    /// <param name="groupId">Consumer group.</param>
+    /// <param name="topics">Список входных топиков.</param>
+    /// <param name="integrationWriter">Писатель в IntegrationDB.</param>
+    /// <param name="deduplicationStore">Хранилище обработанных сообщений.</param>
+    /// <param name="deadLetterPublisher">Публикатор в DLQ.</param>
+    /// <param name="logger">Логгер.</param>
     public CdcConsumerService(
         string bootstrapServers,
         string groupId,
         List<string> topics,
         IntegrationWriter integrationWriter,
+        IDeduplicationStore deduplicationStore,
+        IDeadLetterPublisher deadLetterPublisher,
+        ILogger<CdcConsumerService> logger)
+        : this(
+            CreateConsumer(bootstrapServers, groupId, logger),
+            topics,
+            integrationWriter,
+            deduplicationStore,
+            deadLetterPublisher,
+            logger)
+    {
+    }
+
+    internal CdcConsumerService(
+        IConsumer<string, string> consumer,
+        List<string> topics,
+        IntegrationWriter integrationWriter,
+        IDeduplicationStore deduplicationStore,
+        IDeadLetterPublisher deadLetterPublisher,
         ILogger<CdcConsumerService> logger)
     {
-        _integrationWriter = integrationWriter;
-        _logger = logger;
-        _topics = topics;
-
-        var config = new ConsumerConfig
-        {
-            BootstrapServers = bootstrapServers,
-            GroupId = groupId,
-            AutoOffsetReset = AutoOffsetReset.Earliest,
-            EnableAutoCommit = true
-        };
-
-        _consumer = new ConsumerBuilder<string, string>(config)
-            .SetErrorHandler((_, e) => _logger.LogError("Kafka consumer error: {Reason}", e.Reason))
-            .SetPartitionsAssignedHandler((_, partitions) =>
-            {
-                _logger.LogInformation("Partitions assigned: {Partitions}", string.Join(", ", partitions));
-            })
-            .Build();
+        _consumer = consumer ?? throw new ArgumentNullException(nameof(consumer));
+        _integrationWriter = integrationWriter ?? throw new ArgumentNullException(nameof(integrationWriter));
+        _deduplicationStore = deduplicationStore ?? throw new ArgumentNullException(nameof(deduplicationStore));
+        _deadLetterPublisher = deadLetterPublisher ?? throw new ArgumentNullException(nameof(deadLetterPublisher));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _topics = topics ?? throw new ArgumentNullException(nameof(topics));
+        if (topics.Count == 0)
+            throw new ArgumentException("Topics collection must not be empty", nameof(topics));
 
         _logger.LogInformation("CdcConsumerService initialized. Topics: {Topics}", string.Join(", ", topics));
     }
 
+    /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("CdcConsumerService starting...");
@@ -61,16 +83,53 @@ public class CdcConsumerService : BackgroundService
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                ConsumeResult<string, string>? result;
                 try
                 {
-                    var result = _consumer.Consume(stoppingToken);
-                    if (result?.Message == null) continue;
-
-                    await ProcessMessageAsync(result.Message, stoppingToken);
+                    result = _consumer.Consume(stoppingToken);
                 }
                 catch (ConsumeException ex)
                 {
                     _logger.LogError(ex, "Consume error occurred");
+                    continue;
+                }
+                catch (KafkaException ex)
+                {
+                    _logger.LogError(ex, "Kafka error occurred while consuming");
+                    continue;
+                }
+
+                if (result?.Message == null)
+                    continue;
+
+                try
+                {
+                    var alreadyProcessed = await _deduplicationStore.IsProcessedAsync(
+                        result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
+                    if (alreadyProcessed)
+                    {
+                        _logger.LogDebug(
+                            "Skipping already processed message: topic={Topic}, partition={Partition}, offset={Offset}",
+                            result.Topic, result.Partition.Value, result.Offset.Value);
+                        CommitSafely(result);
+                        continue;
+                    }
+
+                    await ProcessMessageAsync(result, stoppingToken);
+                    await _deduplicationStore.MarkProcessedAsync(
+                        result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
+                    CommitSafely(result);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Failed to handle message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
+                        result.Topic, result.Partition.Value, result.Offset.Value, result.Message.Key);
+                    // Offset не коммитим — сообщение будет обработано повторно.
                 }
             }
         }
@@ -84,37 +143,95 @@ public class CdcConsumerService : BackgroundService
         }
     }
 
-    private async Task ProcessMessageAsync(Message<string, string> message, CancellationToken cancellationToken)
+    private async Task ProcessMessageAsync(ConsumeResult<string, string> result, CancellationToken cancellationToken)
     {
+        var message = result.Message;
+
         try
         {
-            _logger.LogDebug("Raw Kafka message value: {Value}", message.Value);
-            
             var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
             if (cdcMessage == null)
             {
-                _logger.LogWarning("Failed to deserialize CDC message: {Value}", message.Value);
+                _logger.LogWarning(
+                    "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
+                    result.Topic, result.Partition.Value, result.Offset.Value);
+                await PublishToDlqAsync(result, "Failed to deserialize CDC message", cancellationToken);
                 return;
             }
 
-            _logger.LogDebug("Deserialized CDC message: product={Product} table={Table} op={Op} afterCount={AfterCount}",
-                cdcMessage.Product, cdcMessage.Table, cdcMessage.Op,
-                cdcMessage.After?.Count ?? 0);
-
-            if (cdcMessage.After != null)
-            {
-                foreach (var kvp in cdcMessage.After)
-                {
-                    _logger.LogDebug("After field: {Key} = {Value} (pg_type={PgType})",
-                        kvp.Key, kvp.Value?.Value, kvp.Value?.Type ?? "null");
-                }
-            }
+            _logger.LogDebug(
+                "Consumed CDC message: product={Product}, entity={Entity}, op={Op}, afterCount={AfterCount}, keyCount={KeyCount}",
+                cdcMessage.Product, cdcMessage.Entity, cdcMessage.Op,
+                cdcMessage.After?.Count ?? 0, cdcMessage.Key.Count);
 
             await _integrationWriter.WriteAsync(cdcMessage, cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex,
+                "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
+                result.Topic, result.Partition.Value, result.Offset.Value);
+            await PublishToDlqAsync(result, $"Deserialization failed: {ex.Message}", cancellationToken);
+        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to process message: {Key}", message.Key);
+            _logger.LogError(ex,
+                "Failed to process message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
+                result.Topic, result.Partition.Value, result.Offset.Value, message.Key);
+            await PublishToDlqAsync(result, ex.Message, cancellationToken);
         }
+    }
+
+    private async Task PublishToDlqAsync(
+        ConsumeResult<string, string> result,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        await _deadLetterPublisher.PublishAsync(
+            result.Topic,
+            result.Message.Key ?? string.Empty,
+            result.Message.Value,
+            error,
+            cancellationToken);
+    }
+
+    private void CommitSafely(ConsumeResult<string, string> result)
+    {
+        try
+        {
+            _consumer.Commit(result);
+        }
+        catch (KafkaException ex)
+        {
+            _logger.LogError(ex,
+                "Failed to commit offset: topic={Topic}, partition={Partition}, offset={Offset}",
+                result.Topic, result.Partition.Value, result.Offset.Value);
+        }
+    }
+
+    private static IConsumer<string, string> CreateConsumer(
+        string bootstrapServers,
+        string groupId,
+        ILogger<CdcConsumerService> logger)
+    {
+        var config = new ConsumerConfig
+        {
+            BootstrapServers = bootstrapServers,
+            GroupId = groupId,
+            AutoOffsetReset = AutoOffsetReset.Earliest,
+            EnableAutoCommit = false
+        };
+
+        return new ConsumerBuilder<string, string>(config)
+            .SetErrorHandler((_, e) => logger.LogError("Kafka consumer error: {Reason}", e.Reason))
+            .SetPartitionsAssignedHandler((_, partitions) =>
+            {
+                logger.LogInformation("Partitions assigned: {Partitions}", string.Join(", ", partitions));
+            })
+            .Build();
     }
 }
