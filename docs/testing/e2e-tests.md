@@ -39,7 +39,7 @@ docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-pub
 
 One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-init` и `kafka-init` создают:
 
-- prime-db: схему `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`, publication `prime_pub`, slot `prime_slot`, таблицу `cdc.processed_messages`, пользователей `prime_user`/`cdc_reader`; демо-данные (`04-seed.sql` — 2 договора, 2 счёта, 3 платежа) добавляются, только если `prime.contracts` пуста
+- prime-db: схему `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`, publication `prime_pub`, slot `prime_slot`, пользователей `prime_user`/`cdc_reader`; демо-данные (`04-seed.sql` — 2 договора, 2 счёта, 3 платежа) добавляются, только если `prime.contracts` пуста
 - БД `integration` (MSSQL), схема `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`
 - БД `integration_db` (PostgreSQL, `integration-postgres`, порт `5435`) — та же схема `prime` для `Provider=Postgres`
 - топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq`

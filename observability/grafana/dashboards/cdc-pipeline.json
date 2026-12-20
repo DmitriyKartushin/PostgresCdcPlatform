@@ -443,15 +443,9 @@
           "expr": "sum by (aggregate_type, event_type) (rate(cdc_events_published_total[1m]))",
           "legendFormat": "{{aggregate_type}} / {{event_type}}",
           "refId": "A"
-        },
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (service) (rate(cdc_dedup_skipped_total[1m]))",
-          "legendFormat": "dedup skipped {{service}}",
-          "refId": "B"
         }
       ],
-      "title": "AggregateEventPublisher: события агрегатов и дедупликация",
+      "title": "AggregateEventPublisher: события агрегатов",
       "type": "timeseries"
     },
     {

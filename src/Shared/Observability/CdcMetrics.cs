@@ -18,9 +18,6 @@ public sealed class CdcMetrics
     /// <summary>Итог обработки сообщения: сообщение намеренно пропущено (например, нет данных строки).</summary>
     public const string OutcomeSkipped = "skipped";
 
-    /// <summary>Итог обработки сообщения: сообщение пропущено по дедупликации.</summary>
-    public const string OutcomeDuplicate = "duplicate";
-
     /// <summary>Итог обработки сообщения: ошибка обработки, offset не закоммичен.</summary>
     public const string OutcomeError = "error";
 
@@ -61,7 +58,7 @@ public sealed class CdcMetrics
 
     private static readonly Counter ConsumerMessagesTotal = Metrics.CreateCounter(
         "cdc_consumer_messages_total",
-        "Сообщения Kafka, обработанные consumer'ом, по итогу обработки (outcome: processed, dlq, skipped, duplicate, error).",
+        "Сообщения Kafka, обработанные consumer'ом, по итогу обработки (outcome: processed, dlq, skipped, error).",
         new CounterConfiguration { LabelNames = new[] { "service", "topic", "outcome" } });
 
     private static readonly Histogram MessageProcessingSeconds = Metrics.CreateHistogram(
@@ -111,11 +108,6 @@ public sealed class CdcMetrics
         "cdc_events_published_total",
         "Опубликованные события агрегатов.",
         new CounterConfiguration { LabelNames = new[] { "service", "aggregate_type", "event_type" } });
-
-    private static readonly Counter DedupSkippedTotal = Metrics.CreateCounter(
-        "cdc_dedup_skipped_total",
-        "Сообщения, пропущенные по дедупликации.",
-        new CounterConfiguration { LabelNames = new[] { "service", "topic" } });
 
     private static readonly Counter WalEventsTotal = Metrics.CreateCounter(
         "cdc_wal_events_total",
@@ -262,13 +254,6 @@ public sealed class CdcMetrics
         EventsPublishedTotal.WithLabels(ServiceName, Label(aggregateType), NormalizeOp(eventType)).Inc();
         KafkaPublishSeconds.WithLabels(ServiceName, topicLabel).Observe(ClampDuration(durationSeconds));
     }
-
-    /// <summary>
-    /// Учитывает сообщение, пропущенное по дедупликации.
-    /// </summary>
-    /// <param name="topic">Входной топик.</param>
-    public void RecordDedupSkipped(string? topic)
-        => DedupSkippedTotal.WithLabels(ServiceName, Label(topic)).Inc();
 
     /// <summary>
     /// Учитывает CDC-сообщение, опубликованное из WAL в Kafka, и длительность публикации.

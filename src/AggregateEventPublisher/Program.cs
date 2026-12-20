@@ -108,12 +108,6 @@ try
             metrics);
     });
 
-    builder.Services.AddSingleton<IDeduplicationStore>(sp =>
-    {
-        var logger = sp.GetRequiredService<ILogger<PostgresDeduplicationStore>>();
-        return new PostgresDeduplicationStore(connectionString, logger);
-    });
-
     builder.Services.AddSingleton<IDeadLetterPublisher>(sp =>
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
@@ -131,7 +125,6 @@ try
         var settings = sp.GetRequiredService<KafkaSettings>();
         var relationsLookup = sp.GetRequiredService<IRelationsLookup>();
         var eventPublisher = sp.GetRequiredService<IEventPublisher>();
-        var deduplicationStore = sp.GetRequiredService<IDeduplicationStore>();
         var deadLetterPublisher = sp.GetRequiredService<IDeadLetterPublisher>();
         var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
         var metrics = sp.GetRequiredService<CdcMetrics>();
@@ -141,7 +134,6 @@ try
             settings.Topics,
             relationsLookup,
             eventPublisher,
-            deduplicationStore,
             deadLetterPublisher,
             aggregateSettings.Type,
             aggregateSettings.IdColumn,

@@ -12,7 +12,6 @@ public class CdcConsumerServiceTests
 {
     private readonly Mock<IRelationsLookup> _relationsLookupMock = new();
     private readonly Mock<IEventPublisher> _eventPublisherMock = new();
-    private readonly Mock<IDeduplicationStore> _deduplicationStoreMock = new();
     private readonly Mock<IDeadLetterPublisher> _deadLetterPublisherMock = new();
     private readonly Mock<ILogger<CdcConsumerService>> _loggerMock = new();
     private const string DefaultAggregateType = "contract";
@@ -20,10 +19,9 @@ public class CdcConsumerServiceTests
 
     public CdcConsumerServiceTests()
     {
-        _deduplicationStoreMock
-            .Setup(x => x.IsProcessedAsync(
-                It.IsAny<string>(), It.IsAny<int>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+        _relationsLookupMock
+            .Setup(x => x.IsConfigured(It.IsAny<string>()))
+            .Returns(true);
     }
 
     [Fact]
@@ -45,9 +43,6 @@ public class CdcConsumerServiceTests
             Times.Never);
         _deadLetterPublisherMock.Verify(
             x => x.PublishAsync("prime.cdc", "test-key", "invalid json", It.Is<string>(s => s.Contains("Deserialization", StringComparison.OrdinalIgnoreCase)), It.IsAny<CancellationToken>()),
-            Times.Once);
-        _deduplicationStoreMock.Verify(
-            x => x.MarkProcessedAsync("prime.cdc", 0, 1, It.IsAny<CancellationToken>()),
             Times.Once);
         consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
     }
@@ -85,7 +80,7 @@ public class CdcConsumerServiceTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_WithUnknownEntity_ShouldSendToDlqAndNotPublish()
+    public async Task ExecuteAsync_WithUnknownEntity_ShouldSkipAndNotPublishOrSendToDlq()
     {
         // Arrange
         var cdcMessage = new CdcMessage
@@ -102,7 +97,45 @@ public class CdcConsumerServiceTests
         var service = CreateService(consumerMock.Object);
 
         _relationsLookupMock
-            .Setup(x => x.LookupIdAsync("unknown_table", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
+            .Setup(x => x.IsConfigured("unknown_table"))
+            .Returns(false);
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _relationsLookupMock.Verify(x => x.IsConfigured("unknown_table"), Times.Once);
+        _relationsLookupMock.Verify(
+            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _deadLetterPublisherMock.Verify(
+            x => x.PublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithConfiguredEntityAndMissingAggregateId_ShouldSendToDlqAndNotPublish()
+    {
+        // Arrange
+        var cdcMessage = new CdcMessage
+        {
+            Table = "payments",
+            Op = "INSERT",
+            After = new Dictionary<string, CdcField>
+            {
+                { "payment_id", new CdcField { Value = 1, Type = "bigint" } }
+            },
+            TsMs = 3100
+        };
+        var consumerMock = CreateConsumerMock(JsonSerializer.Serialize(cdcMessage));
+        var service = CreateService(consumerMock.Object);
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdAsync("payments", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
             .ReturnsAsync((object?)null);
 
         // Act
@@ -110,13 +143,13 @@ public class CdcConsumerServiceTests
 
         // Assert
         _relationsLookupMock.Verify(
-            x => x.LookupIdAsync("unknown_table", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
+            x => x.LookupIdAsync("payments", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
             Times.Once);
         _eventPublisherMock.Verify(
             x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _deadLetterPublisherMock.Verify(
-            x => x.PublishAsync("prime.cdc", It.IsAny<string>(), It.IsAny<string>(), It.Is<string>(s => s.Contains("unknown_table")), It.IsAny<CancellationToken>()),
+            x => x.PublishAsync("prime.cdc", It.IsAny<string>(), It.IsAny<string>(), It.Is<string>(s => s.Contains("No contract_id")), It.IsAny<CancellationToken>()),
             Times.Once);
         consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
     }
@@ -167,9 +200,6 @@ public class CdcConsumerServiceTests
         _deadLetterPublisherMock.Verify(
             x => x.PublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
-        _deduplicationStoreMock.Verify(
-            x => x.MarkProcessedAsync("prime.cdc", 0, 1, It.IsAny<CancellationToken>()),
-            Times.Once);
         consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
     }
 
@@ -245,43 +275,7 @@ public class CdcConsumerServiceTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_WithAlreadyProcessedMessage_ShouldSkipAndCommit()
-    {
-        // Arrange
-        _deduplicationStoreMock
-            .Setup(x => x.IsProcessedAsync("prime.cdc", 0, 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        var cdcMessage = new CdcMessage
-        {
-            Table = "contracts",
-            Op = "UPDATE",
-            After = new Dictionary<string, CdcField>
-            {
-                { "contract_id", new CdcField { Value = 456, Type = "integer" } }
-            }
-        };
-        var consumerMock = CreateConsumerMock(JsonSerializer.Serialize(cdcMessage));
-        var service = CreateService(consumerMock.Object);
-
-        // Act
-        await RunServiceAsync(service);
-
-        // Assert
-        _relationsLookupMock.Verify(
-            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
-            Times.Never);
-        _eventPublisherMock.Verify(
-            x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
-            Times.Never);
-        _deduplicationStoreMock.Verify(
-            x => x.MarkProcessedAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
-            Times.Never);
-        consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_WhenProcessingAndDlqFail_ShouldNotMarkProcessedAndNotCommit()
+    public async Task ExecuteAsync_WhenProcessingAndDlqFail_ShouldNotCommit()
     {
         // Arrange
         var cdcMessage = new CdcMessage
@@ -310,9 +304,6 @@ public class CdcConsumerServiceTests
         await RunServiceAsync(service);
 
         // Assert
-        _deduplicationStoreMock.Verify(
-            x => x.MarkProcessedAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
-            Times.Never);
         consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Never);
     }
 
@@ -363,7 +354,7 @@ public class CdcConsumerServiceTests
             new CdcConsumerService(
                 new Mock<IConsumer<string, string>>().Object, new List<string>(),
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
-                _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
+                _deadLetterPublisherMock.Object,
                 DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics()));
 
         // Assert
@@ -378,7 +369,7 @@ public class CdcConsumerServiceTests
             new CdcConsumerService(
                 new Mock<IConsumer<string, string>>().Object, null!,
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
-                _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
+                _deadLetterPublisherMock.Object,
                 DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics()));
     }
 
@@ -390,7 +381,7 @@ public class CdcConsumerServiceTests
             new CdcConsumerService(
                 new Mock<IConsumer<string, string>>().Object, new List<string> { "prime.cdc" },
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
-                _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
+                _deadLetterPublisherMock.Object,
                 "", DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics()));
 
         // Assert
@@ -405,7 +396,7 @@ public class CdcConsumerServiceTests
             new CdcConsumerService(
                 new Mock<IConsumer<string, string>>().Object, new List<string> { "prime.cdc" },
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
-                _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
+                _deadLetterPublisherMock.Object,
                 DefaultAggregateType, "", _loggerMock.Object, CreateMetrics()));
 
         // Assert
@@ -481,7 +472,6 @@ public class CdcConsumerServiceTests
             new List<string> { "prime.cdc" },
             _relationsLookupMock.Object,
             _eventPublisherMock.Object,
-            _deduplicationStoreMock.Object,
             _deadLetterPublisherMock.Object,
             DefaultAggregateType,
             DefaultAggregateIdColumn,

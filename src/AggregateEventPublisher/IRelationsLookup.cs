@@ -8,6 +8,13 @@ namespace AggregateEventPublisher;
 public interface IRelationsLookup
 {
     /// <summary>
+    /// Проверяет, настроено ли правило поиска для сущности (таблицы) в relations.
+    /// </summary>
+    /// <param name="entity">Имя сущности (таблицы).</param>
+    /// <returns>true, если сущность присутствует в конфигурации relations.</returns>
+    bool IsConfigured(string entity);
+
+    /// <summary>
     /// Ищет aggregateId для указанной сущности.
     /// </summary>
     /// <param name="entity">Имя сущности (таблицы).</param>

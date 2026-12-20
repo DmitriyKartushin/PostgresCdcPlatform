@@ -13,14 +13,14 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 │  Kafka       │────▶│  CdcConsumer     │────▶│  RelationsLookup│────▶│  EventPublisher  │
 │  prime.cdc   │     │  Service         │     │  (SQL + JOIN)   │     │  → contract.events│
 └──────────────┘     └──────────────────┘     └─────────────────┘     └──────────────────┘
-        │                    │     │                    │
-        │                    │     ├──────────────┐     ▼
-        │                    │     │              │  ┌─────────────────┐
-        │                    ▼     ▼              │  │  PostgreSQL     │
-        │           ┌──────────────┐ ┌─────────────┴┐ │  (prime_db)     │
-        │           │ cdc.processed│ │ Kafka DLQ     │ └─────────────────┘
-        │           │ _messages    │ │ prime.cdc.dlq │
-        │           └──────────────┘ └───────────────┘
+                            │     │                    │
+                            │     │                    ▼
+                            │     │              ┌─────────────────┐
+                            ▼     ▼              │  PostgreSQL     │
+                     ┌──────────────┐            │  (prime_db)     │
+                     │ Kafka DLQ     │            └─────────────────┘
+                     │ prime.cdc.dlq │
+                     └───────────────┘
         └── Deserializes CdcMessage (Shared.CdcMessage)
 ```
 
@@ -32,15 +32,15 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 
 - Подписывается на Kafka-топики (например, `prime.cdc`) в группе `aggregate-event-publisher`
 - Работает с **ручным коммитом offset** (`EnableAutoCommit = false`, `AutoOffsetReset = Earliest`)
-- Проверяет дедупликацию по `(topic, partition, offset)` через `IDeduplicationStore`: уже обработанное сообщение пропускается, offset коммитится
 - Десериализует сообщение в [`CdcMessage`](../../src/Shared/CdcMessage.cs)
+- Если сущность (`entity`) отсутствует в секции `relations` (`IRelationsLookup.IsConfigured`) — изменение **пропускается** (`outcome=skipped`, без публикации и без DLQ), offset коммитится
 - Извлекает текущую строку: `After ?? Before ?? Key` (для `INSERT`/`UPDATE` — `After`, для `DELETE` с `FullDeleteMessage` — `Before`, для `KeyDeleteMessage` — `Key`)
 - Вызывает `RelationsLookup.LookupIdAsync(entity, currentRow, aggregateIdColumn)`
 - Нормализует ID агрегата через `NormalizeAggregateId` (`int`/`short`/`byte`/строка-целое/целый `decimal` → `long`)
 - Если ID найден — формирует [`AggregateEvent`](../../src/AggregateEventPublisher/EventPublisher.cs) и публикует через `IEventPublisher`
-- Проблемные сообщения (ошибка десериализации, отсутствие сущности/ID, исключение обработки) отправляет в DLQ (`prime.cdc.dlq`)
-- После успешной обработки (включая отправку в DLQ) помечает offset обработанным в `cdc.processed_messages` и коммитит offset
-- Если обработка или публикация в DLQ завершились ошибкой — offset **не** помечается и **не** коммитится, сообщение будет обработано повторно
+- Проблемные сообщения (ошибка десериализации, отсутствие ID агрегата для сконфигурированной сущности, исключение обработки) отправляет в DLQ (`prime.cdc.dlq`)
+- После успешной обработки (включая отправку в DLQ) коммитит offset
+- Если обработка или публикация в DLQ завершились ошибкой — offset **не** коммитится, сообщение будет обработано повторно (событие не дедуплицируется: повторная публикация возможна и безопасна на стороне потребителя)
 - `ConsumeException` и `KafkaException` при чтении логируются, цикл продолжается
 - `CommitSafely` ловит `KafkaException` при коммите и логирует ошибку
 
@@ -113,21 +113,7 @@ public class AggregateEvent
 - JSON сериализуется в **camelCase** (`aggregateType`, `aggregateId`, `eventType`, `sourceEntity`, `sourceOp`, `data`, `tsMs`); `EventPublisher.Serialize` доступен для тестов.
 - Ключ сообщения — `AggregateId?.ToString() ?? string.Empty`, значение — JSON-сериализованный `AggregateEvent`.
 
-### 4. Дедупликация и DLQ
-
-- [`IDeduplicationStore`](../../src/Shared/IDeduplicationStore.cs) / [`PostgresDeduplicationStore`](../../src/AggregateEventPublisher/PostgresDeduplicationStore.cs) — таблица `cdc.processed_messages` в PostgreSQL:
-
-  ```sql
-  CREATE TABLE cdc.processed_messages (
-      topic TEXT NOT NULL,
-      partition_id INTEGER NOT NULL,
-      kafka_offset BIGINT NOT NULL,
-      processed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
-      PRIMARY KEY (topic, partition_id, kafka_offset)
-  );
-  ```
-
-  Создаётся миграцией [`db/init/prime/03-processed-messages.sql`](../../db/init/prime/03-processed-messages.sql). `IsProcessedAsync` выполняет `SELECT EXISTS(...)`, `MarkProcessedAsync` — `INSERT ... ON CONFLICT (topic, partition_id, kafka_offset) DO NOTHING`.
+### 4. DLQ
 
 - [`KafkaDeadLetterPublisher`](../../src/Shared/KafkaDeadLetterPublisher.cs) — публикует сообщение в DLQ-топик (`prime.cdc.dlq`) в формате:
 
@@ -150,7 +136,7 @@ public class AggregateEvent
 - Загружает и валидирует YAML-конфигурацию `appsettings.yaml` (`aggregate.type`, `aggregate.id_column`, непустая секция `relations`, у каждой записи — `contract_id_column`, `pk_column`, у JOIN'ов — `table`, `on`)
 - Загружает инфраструктурные настройки из `appsettings.json` (`AggregateEventPublisher:ConnectionString`, `Schema`, `Kafka:*`), валидирует connection string и Kafka (`BootstrapServers`, `GroupId`, непустые `Topics`, `OutputTopic`, `DlqTopic`)
 - При ошибке конфигурации выводит сообщение в `Console.Error` и устанавливает `Environment.ExitCode = 1`
-- Регистрирует `IRelationsLookup`, `IEventPublisher`, `IDeduplicationStore`, `IDeadLetterPublisher`, `CdcConsumerService` в DI-контейнере
+- Регистрирует `IRelationsLookup`, `IEventPublisher`, `IDeadLetterPublisher`, `CdcConsumerService` в DI-контейнере
 - Запускает `CdcConsumerService` как `HostedService`
 
 ## Конфигурация
@@ -209,7 +195,6 @@ relations:
 | Consumer Group | `aggregate-event-publisher` |
 | Output Topic | `contract.events` |
 | DLQ Topic | `prime.cdc.dlq` |
-| Deduplication Table | `cdc.processed_messages` |
 
 ## Тестирование
 
@@ -217,9 +202,9 @@ relations:
 
 | Файл | Описание |
 |------|----------|
-| [`RelationsLookupTests.cs`](../../tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | `BuildSql` (JOIN'ы, несколько WHERE через AND, fallback), `LookupIdAsync`, `ConvertToNativeType`, `ResolveNpgsqlDbType` |
+| [`RelationsLookupTests.cs`](../../tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | `IsConfigured`, `BuildSql` (JOIN'ы, несколько WHERE через AND, fallback), `LookupIdAsync`, `ConvertToNativeType`, `ResolveNpgsqlDbType` |
 | [`EventPublisherTests.cs`](../../tests/AggregateEventPublisher.Tests/EventPublisherTests.cs) | Сериализация `AggregateEvent` в camelCase, `Dispose` |
-| [`CdcConsumerServiceTests.cs`](../../tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | Обработка сообщений, DLQ, дедупликация, ручной коммит, `NormalizeAggregateId`, валидация конструктора |
+| [`CdcConsumerServiceTests.cs`](../../tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | Обработка сообщений, DLQ, ручной коммит, `NormalizeAggregateId`, валидация конструктора |
 
 ## Поток данных (sequence diagram)
 
@@ -229,7 +214,6 @@ sequenceDiagram
     participant WAL as WalReader
     participant KafkaCDC as Kafka (prime.cdc)
     participant AEP as AggregateEventPublisher
-    participant Dedup as cdc.processed_messages
     participant KafkaEV as Kafka (contract.events)
     participant DLQ as Kafka (prime.cdc.dlq)
     participant Consumer as Внешняя система
@@ -237,25 +221,17 @@ sequenceDiagram
     PG->>WAL: Изменение в payments
     WAL->>KafkaCDC: Публикация CdcMessage
     KafkaCDC->>AEP: Consume CdcMessage
-    AEP->>Dedup: IsProcessedAsync(topic, partition, offset)
-    alt уже обработан
-        Dedup-->>AEP: true
-        AEP->>KafkaCDC: Commit offset
-    else новый
-        Dedup-->>AEP: false
-        AEP->>AEP: Десериализация
-        alt ошибка / нет contract_id
-            AEP->>DLQ: PublishAsync
-        else успех
-            AEP->>PG: SQL JOIN → поиск contract_id
-            PG-->>AEP: contract_id = 987
-            AEP->>AEP: Формирование AggregateEvent
-            AEP->>KafkaEV: Публикация в contract.events
-            KafkaEV->>Consumer: Доменное событие
-        end
-        AEP->>Dedup: MarkProcessedAsync
-        AEP->>KafkaCDC: Commit offset
+    AEP->>AEP: Десериализация
+    alt ошибка / нет contract_id
+        AEP->>DLQ: PublishAsync
+    else успех
+        AEP->>PG: SQL JOIN → поиск contract_id
+        PG-->>AEP: contract_id = 987
+        AEP->>AEP: Формирование AggregateEvent
+        AEP->>KafkaEV: Публикация в contract.events
+        KafkaEV->>Consumer: Доменное событие
     end
+    AEP->>KafkaCDC: Commit offset
 ```
 
 ## Схема данных

@@ -108,6 +108,14 @@ public class RelationsLookup : IRelationsLookup
     }
 
     /// <summary>
+    /// Проверяет, настроено ли правило поиска для сущности (таблицы) в relations.
+    /// </summary>
+    /// <param name="entity">Имя сущности (таблицы).</param>
+    /// <returns>true, если сущность присутствует в конфигурации relations.</returns>
+    public virtual bool IsConfigured(string entity)
+        => !string.IsNullOrEmpty(entity) && _relations.ContainsKey(entity);
+
+    /// <summary>
     /// Возвращает ID агрегата для записи: берёт его из строки, если колонка уже присутствует,
     /// иначе выполняет SQL-запрос с JOIN'ами по первичному ключу.
     /// </summary>

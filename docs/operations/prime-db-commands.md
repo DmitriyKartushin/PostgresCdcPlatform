@@ -180,20 +180,6 @@ WHERE slot_name = 'prime_slot';
 "
 ```
 
-## Проверка таблицы дедупликации AggregateEventPublisher (cdc.processed_messages)
-```bash
-# Структура и права
-docker exec prime-db psql -U postgres -d prime_db -c "\d cdc.processed_messages"
-
-# Последние обработанные сообщения
-docker exec prime-db psql -U prime_user -d prime_db -c "
-SELECT topic, partition_id, kafka_offset, processed_at
-FROM cdc.processed_messages
-ORDER BY processed_at DESC
-LIMIT 20;
-"
-```
-
 ## Запуск полного скрипта проверки
 ```bash
 bash scripts/check-prime-db.sh

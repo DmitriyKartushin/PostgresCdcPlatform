@@ -10,7 +10,7 @@ namespace AggregateEventPublisher;
 /// <summary>
 /// Читает CDC-события из Kafka, находит целевой ID (например, contract_id) через relations,
 /// публикует события агрегатов в выходной топик.
-/// Использует ручной коммит offset, дедупликацию по offset и DLQ для проблемных сообщений.
+/// Использует ручной коммит offset и DLQ для проблемных сообщений.
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
@@ -23,7 +23,6 @@ public class CdcConsumerService : BackgroundService
     private readonly IConsumer<string, string> _consumer;
     private readonly IRelationsLookup _relationsLookup;
     private readonly IEventPublisher _eventPublisher;
-    private readonly IDeduplicationStore _deduplicationStore;
     private readonly IDeadLetterPublisher _deadLetterPublisher;
     private readonly ILogger<CdcConsumerService> _logger;
     private readonly CdcMetrics _metrics;
@@ -39,7 +38,6 @@ public class CdcConsumerService : BackgroundService
     /// <param name="topics">Список входных топиков.</param>
     /// <param name="relationsLookup">Сервис поиска ID агрегата.</param>
     /// <param name="eventPublisher">Публикатор событий агрегатов.</param>
-    /// <param name="deduplicationStore">Хранилище обработанных сообщений.</param>
     /// <param name="deadLetterPublisher">Публикатор в DLQ.</param>
     /// <param name="aggregateType">Тип агрегата.</param>
     /// <param name="aggregateIdColumn">Колонка ID агрегата.</param>
@@ -51,7 +49,6 @@ public class CdcConsumerService : BackgroundService
         List<string> topics,
         IRelationsLookup relationsLookup,
         IEventPublisher eventPublisher,
-        IDeduplicationStore deduplicationStore,
         IDeadLetterPublisher deadLetterPublisher,
         string aggregateType,
         string aggregateIdColumn,
@@ -62,7 +59,6 @@ public class CdcConsumerService : BackgroundService
             topics,
             relationsLookup,
             eventPublisher,
-            deduplicationStore,
             deadLetterPublisher,
             aggregateType,
             aggregateIdColumn,
@@ -76,7 +72,6 @@ public class CdcConsumerService : BackgroundService
         List<string> topics,
         IRelationsLookup relationsLookup,
         IEventPublisher eventPublisher,
-        IDeduplicationStore deduplicationStore,
         IDeadLetterPublisher deadLetterPublisher,
         string aggregateType,
         string aggregateIdColumn,
@@ -86,7 +81,6 @@ public class CdcConsumerService : BackgroundService
         _consumer = consumer ?? throw new ArgumentNullException(nameof(consumer));
         ArgumentNullException.ThrowIfNull(relationsLookup);
         ArgumentNullException.ThrowIfNull(eventPublisher);
-        ArgumentNullException.ThrowIfNull(deduplicationStore);
         ArgumentNullException.ThrowIfNull(deadLetterPublisher);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(metrics);
@@ -100,7 +94,6 @@ public class CdcConsumerService : BackgroundService
 
         _relationsLookup = relationsLookup;
         _eventPublisher = eventPublisher;
-        _deduplicationStore = deduplicationStore;
         _deadLetterPublisher = deadLetterPublisher;
         _logger = logger;
         _metrics = metrics;
@@ -149,24 +142,10 @@ public class CdcConsumerService : BackgroundService
                 var outcome = CdcMetrics.OutcomeError;
                 try
                 {
-                    var alreadyProcessed = await _deduplicationStore.IsProcessedAsync(
-                        result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
-                    if (alreadyProcessed)
-                    {
-                        _logger.LogDebug(
-                            "Skipping already processed message: topic={Topic}, partition={Partition}, offset={Offset}",
-                            result.Topic, result.Partition.Value, result.Offset.Value);
-                        outcome = CdcMetrics.OutcomeDuplicate;
-                        _metrics.RecordDedupSkipped(result.Topic);
-                        CommitSafely(result);
-                    }
-                    else
-                    {
-                        outcome = await ProcessMessageAsync(result, stoppingToken);
-                        await _deduplicationStore.MarkProcessedAsync(
-                            result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
-                        CommitSafely(result);
-                    }
+                    // Повторная обработка безопасна: событие идемпотентно,
+                    // источник правды о прогрессе — закоммиченные offset'ы.
+                    outcome = await ProcessMessageAsync(result, stoppingToken);
+                    CommitSafely(result);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -210,6 +189,14 @@ public class CdcConsumerService : BackgroundService
                     result.Topic, result.Partition.Value, result.Offset.Value);
                 await PublishToDlqAsync(result, "Failed to deserialize CDC message", CdcMetrics.DlqReasonDeserialization, cancellationToken);
                 return CdcMetrics.OutcomeDlq;
+            }
+
+            if (!_relationsLookup.IsConfigured(cdcMessage.Entity))
+            {
+                _logger.LogDebug(
+                    "Skipping entity not configured in relations: entity={Entity}, op={Op}",
+                    cdcMessage.Entity, cdcMessage.Op);
+                return CdcMetrics.OutcomeSkipped;
             }
 
             // Находим целевую строку: After для INSERT/UPDATE, Before/Key для DELETE

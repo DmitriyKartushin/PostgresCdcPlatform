@@ -48,7 +48,7 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 6. Если обработка завершилась ошибкой — сообщение отправляется в DLQ, offset **не** коммитится, и оно может быть обработано повторно (повторная запись безопасна за счёт идемпотентности репозитория)
 7. `ConsumeException` и `KafkaException` при чтении логируются, цикл продолжается
 
-Отдельного журнала обработанных сообщений (таблица `cdc.processed_messages` в целевой БД) sink **не использует**: source-of-truth о прогрессе — закоммиченные offset'ы consumer group в Kafka, а от дублей защищает идемпотентность записи (`INSERT ... DO NOTHING` / `UPDATE` / `DELETE`).
+Отдельного журнала обработанных сообщений sink **не использует**: source-of-truth о прогрессе — закоммиченные offset'ы consumer group в Kafka, а от дублей защищает идемпотентность записи (`INSERT ... DO NOTHING` / `UPDATE` / `DELETE`).
 
 **DLQ:** ошибки десериализации (`JsonException`), `null` после десериализации и любые исключения обработки отправляются в топик `Kafka:DlqTopic` (`prime.cdc.dlq`) через `IDeadLetterPublisher` ([`KafkaDeadLetterPublisher`](../../src/Shared/KafkaDeadLetterPublisher.cs)). Формат DLQ-сообщения:
 

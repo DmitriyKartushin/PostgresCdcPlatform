@@ -107,10 +107,10 @@ KafkaDbSinkRouter
 
 - читает `prime.cdc`
 - использует Domain Relation Map (DRM) для нахождения `contract_id`
+- пропускает изменения таблиц, которых нет в секции `relations` конфигурации (без публикации и без DLQ)
 - публикует события в `contract.events` для внешней системы
-- дедуплицирует сообщения по `(topic, partition, offset)` в таблице `cdc.processed_messages`
 - проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
-- коммитит offset вручную (только после успешной обработки или пропуска дубликата)
+- коммитит offset вручную (только после успешной обработки или отправки в DLQ); повторная обработка безопасна
 
 **KafkaDbSinkRouter:**
 
@@ -369,7 +369,7 @@ docker compose up -d
 docker compose ps
 ```
 
-После `docker compose up -d` база `prime_db` уже содержит схему и демо-данные — ручной запуск SQL-скриптов не требуется. `prime-init` идемпотентен и применяет `00-user.sql`, `01-init.sql`, `02-cdc-user.sql`, `03-processed-messages.sql`, `04-seed.sql` на каждом запуске (в том числе на существующих volumes).
+После `docker compose up -d` база `prime_db` уже содержит схему и демо-данные — ручной запуск SQL-скриптов не требуется. `prime-init` идемпотентен и применяет `00-user.sql`, `01-init.sql`, `02-cdc-user.sql`, `04-seed.sql` на каждом запуске (в том числе на существующих volumes).
 
 > `prime-db` доступен с хоста на `localhost:5434` (порт `5433` не используется, чтобы не конфликтовать с локальным PostgreSQL, например от КОМПАС-3D). `integration-postgres` (альтернативный Postgres-sink) — на `localhost:5435`. `appsettings.json` сервисов `PrimeCdcRouter` и `AggregateEventPublisher` уже настроены на `5434`.
 >
@@ -468,14 +468,14 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **229 unit-тестов** в 3 проектах и **5 интеграционных тестов**.
+Платформа имеет полное покрытие тестами — **233 unit-теста** в 3 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (229 тестов, все проходят)
+## Unit тесты (233 теста, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
 | [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 47 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher, наблюдаемость (`CdcMetrics`, `MetricsServerHost`) |
-| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 62 | Consumer (dedup, DLQ, ручной коммит, `NormalizeAggregateId`), relations lookup (`BuildSql`, конвертация типов), event publishing |
+| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 66 | Consumer (DLQ, ручной коммит, пропуск неконфигурируемых таблиц, `NormalizeAggregateId`), relations lookup (`IsConfigured`, `BuildSql`, конвертация типов), event publishing |
 | [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 120 | Integration writer, repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
 
 ## Integration тесты (5 тестов)
@@ -541,11 +541,11 @@ curl -s http://localhost:3100/ready
 
 Ключевые метрики:
 
-- `cdc_consumer_messages_total{service,topic,outcome}` — обработанные сообщения Kafka (`processed`/`dlq`/`skipped`/`duplicate`/`error`);
+- `cdc_consumer_messages_total{service,topic,outcome}` — обработанные сообщения Kafka (`processed`/`dlq`/`skipped`/`error`);
 - `cdc_message_processing_seconds` — время обработки сообщения (histogram);
 - `cdc_dlq_published_total{service,reason}`, `cdc_dlq_publish_errors_total` — DLQ;
 - `cdc_sink_writes_total{service,entity,op,result}`, `cdc_sink_write_seconds` — запись в Integration DB;
-- `cdc_events_published_total{aggregate_type,event_type}`, `cdc_dedup_skipped_total` — AggregateEventPublisher;
+- `cdc_events_published_total{aggregate_type,event_type}` — AggregateEventPublisher;
 - `cdc_wal_events_total{service,op,topic}`, `cdc_wal_skipped_total{service,reason,table}`, `cdc_wal_errors_total` — PrimeCdcRouter;
 - `cdc_kafka_publish_errors_total`, `cdc_kafka_consume_errors_total`, `cdc_kafka_publish_seconds` — ошибки и задержки Kafka;
 - встроенные `process_*` / `dotnet_*` / `system_runtime_*` и `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset` от kafka-exporter.

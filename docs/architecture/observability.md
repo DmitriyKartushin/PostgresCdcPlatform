@@ -58,7 +58,7 @@
 
 | Метрика | Тип | Labels | Где инкрементируется | Смысл |
 |---------|-----|--------|----------------------|-------|
-| `cdc_consumer_messages_total` | counter | `service`, `topic`, `outcome` | `CdcConsumerService` (sink и AEP) | Итог обработки сообщения Kafka. `outcome`: `processed` — успешно; `dlq` — отправлено в DLQ; `skipped` — намеренно пропущено (нет данных строки); `duplicate` — пропущено по дедупликации (только AEP); `error` — необработанная ошибка (offset не закоммичен, сообщение будет повторено) |
+| `cdc_consumer_messages_total` | counter | `service`, `topic`, `outcome` | `CdcConsumerService` (sink и AEP) | Итог обработки сообщения Kafka. `outcome`: `processed` — успешно; `dlq` — отправлено в DLQ; `skipped` — намеренно пропущено (нет данных строки или сущность не в `relations`); `error` — необработанная ошибка (offset не закоммичен, сообщение будет повторено) |
 | `cdc_message_processing_seconds` | histogram | `service`, `topic` | `CdcConsumerService` (sink и AEP) | Время обработки сообщения от получения до коммита offset (бакеты 1 мс × 2^0..2^13) |
 | `cdc_dlq_published_total` | counter | `service`, `reason` | `CdcConsumerService` (sink и AEP) | Сообщения, успешно отправленные в DLQ. `reason`: `deserialization`, `db_write` (sink), `missing_aggregate_id`, `processing` (AEP) |
 | `cdc_dlq_publish_errors_total` | counter | `service`, `dlq_topic` | `KafkaDeadLetterPublisher` | Ошибки публикации самого сообщения в DLQ |
@@ -68,7 +68,6 @@
 | `cdc_sink_writes_total` | counter | `service`, `entity`, `op`, `result` | `IntegrationWriter` (sink) | Записи CDC-событий в Integration DB. `entity` = `{Product}.{Entity}` (например, `prime.contracts`), `op` = `INSERT`/`UPDATE`/`DELETE`/`UNKNOWN`, `result` = `ok`/`skipped`/`error` |
 | `cdc_sink_write_seconds` | histogram | `service`, `entity`, `op` | `IntegrationWriter` (sink) | Длительность записи в Integration DB (`ok` и `error`) |
 | `cdc_events_published_total` | counter | `service`, `aggregate_type`, `event_type` | `EventPublisher` (AEP) | Опубликованные события агрегатов (`event_type` = операция CDC) |
-| `cdc_dedup_skipped_total` | counter | `service`, `topic` | `CdcConsumerService` (AEP) | Сообщения, пропущенные по дедупликации (`cdc.processed_messages`) |
 | `cdc_wal_events_total` | counter | `service`, `op`, `topic` | `KafkaPublisher` (router) | CDC-сообщения, опубликованные из WAL в Kafka |
 | `cdc_wal_skipped_total` | counter | `service`, `reason`, `table` | `WalReader` (router) | Изменения WAL, пропущенные без публикации. `reason`: `no_mapping` (таблицы нет в маппинге), `unknown_relation` (relation ещё не получен), `delete_without_key` (DELETE без данных ключа); `table` = `schema.table` или `unknown` |
 | `cdc_wal_errors_total` | counter | `service`, `stage` | `CdcRouterHostedService` (router) | Ошибки чтения WAL / hosted-сервиса. `stage`: `reader` |
@@ -137,13 +136,13 @@ Alloy подключается к Docker daemon через `/var/run/docker.sock
 | 1 | Сервисы (up) | Prometheus | `up` по job'ам трёх .NET-сервисов и `kafka-exporter` (1 = доступен, 0 = нет) |
 | 2 | Обработано сообщений / с | Prometheus | `sum(rate(cdc_consumer_messages_total{outcome="processed"}[1m]))` |
 | 3 | Отправлено в DLQ / с | Prometheus | `sum(rate(cdc_dlq_published_total[1m]))` (подсвечивается красным при > 0) |
-| 4 | Поток сообщений по сервисам и исходам | Prometheus | `rate` по `service`, `outcome` (processed/dlq/skipped/duplicate/error) |
+| 4 | Поток сообщений по сервисам и исходам | Prometheus | `rate` по `service`, `outcome` (processed/dlq/skipped/error) |
 | 5 | DLQ: отправлено по причинам и ошибки публикации | Prometheus | `cdc_dlq_published_total` по `service`/`reason` + `cdc_dlq_publish_errors_total` |
 | 6 | Kafka consumer lag | Prometheus | `kafka_consumergroup_lag` по `consumergroup`/`topic` |
 | 7 | Время обработки сообщения (p95 / p99 / avg) | Prometheus | `cdc_message_processing_seconds` |
 | 8 | KafkaDbSinkRouter: записи в Integration DB | Prometheus | `cdc_sink_writes_total` по `service`/`entity`/`op`/`result` |
 | 9 | KafkaDbSinkRouter: длительность записи (p95) | Prometheus | `cdc_sink_write_seconds` |
-| 10 | AggregateEventPublisher: события агрегатов и дедупликация | Prometheus | `cdc_events_published_total` + `cdc_dedup_skipped_total` |
+| 10 | AggregateEventPublisher: события агрегатов | Prometheus | `cdc_events_published_total` |
 | 11 | Ошибки Kafka: публикация, чтение, коммит | Prometheus | `cdc_kafka_publish_errors_total` + `cdc_kafka_consume_errors_total` |
 | 12 | PrimeCdcRouter: WAL события по операциям | Prometheus | `cdc_wal_events_total` по `op`/`topic` |
 | 13 | PrimeCdcRouter: пропуски и ошибки WAL | Prometheus | `cdc_wal_skipped_total` по `reason`/`table` + `cdc_wal_errors_total` |

@@ -40,12 +40,11 @@ PostgresCdcPlatform/
 │   │   ├── appsettings.Development.json
 │   │   ├── appsettings.yaml
 │   │   ├── Program.cs
-│   │   ├── CdcConsumerService.cs    # Consumer Kafka + dedup/DLQ + поиск contract_id
+│   │   ├── CdcConsumerService.cs    # Consumer Kafka + DLQ + поиск contract_id
 │   │   ├── RelationJoin.cs          # RelationsLookup + RelationEntry/RelationJoin (SQL JOIN'ы)
 │   │   ├── EventPublisher.cs        # Публикация AggregateEvent
 │   │   ├── IEventPublisher.cs
 │   │   ├── IRelationsLookup.cs
-│   │   ├── PostgresDeduplicationStore.cs
 │   │   ├── Config/
 │   │   │   └── AppSettings.cs
 │   │   └── Properties/
@@ -73,7 +72,6 @@ PostgresCdcPlatform/
 │       ├── CdcFieldJsonConverter.cs
 │       ├── PostgresTimestampParser.cs
 │       ├── IDeadLetterPublisher.cs
-│       ├── IDeduplicationStore.cs
 │       ├── KafkaDeadLetterPublisher.cs
 │       └── Observability/           # Общая инструментация (prometheus-net)
 │           ├── CdcMetrics.cs        # Метрики CDC-пайплайна (label service)
@@ -142,7 +140,6 @@ PostgresCdcPlatform/
 │       │   ├── 00-user.sql
 │       │   ├── 01-init.sql
 │       │   ├── 02-cdc-user.sql
-│       │   ├── 03-processed-messages.sql
 │       │   └── 04-seed.sql            # Демо-данные (вставляются, только если prime.contracts пуста)
 │       ├── integration/
 │       │   └── 01-init.sql

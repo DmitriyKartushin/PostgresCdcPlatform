@@ -120,9 +120,14 @@ where: "payments.payment_id = {id}"  # → WHERE payments.payment_id = @id
 
 ## Логика LookupIdAsync
 
+Метод [`IsConfigured`](../../src/AggregateEventPublisher/RelationJoin.cs):
+
+- Возвращает `true`, если `entity` есть в секции `relations` (точное совпадение имени таблицы, регистрозависимо); для `null`/пустой строки — `false`.
+- `CdcConsumerService` вызывает `IsConfigured` до `LookupIdAsync`: изменения таблиц, не указанных в конфиге, пропускаются (`outcome=skipped`) и не попадают ни в `contract.events`, ни в DLQ.
+
 Метод [`LookupIdAsync`](../../src/AggregateEventPublisher/RelationJoin.cs):
 
-1. Если для `entity` нет правила в `relations` — логируется warning и возвращается `null`.
+1. Если для `entity` нет правила в `relations` — логируется warning и возвращается `null` (защитная проверка, в штатном потоке отсекается `IsConfigured`).
 2. Имя целевой колонки извлекается из `targetColumn` (часть после последней точки, если передан префикс вида `contracts.contract_id`).
 3. Если целевая колонка уже есть в `currentRow` и её значение не `null` — значение возвращается сразу, **без SQL-запроса**.
 4. Если в `currentRow` нет колонки `PkColumn` или её значение `null` — возвращается `null`.
@@ -166,6 +171,7 @@ WHERE payments.payment_id = @id AND c.status = 'active' AND a.contract_id = @id
 
 Ключевые методы:
 
+- `IsConfigured` — проверка наличия сущности в `relations`, `virtual` для тестирования
 - `LookupIdAsync` — точка входа, `virtual` для тестирования
 - `BuildSql` (internal) — построение SQL из конфигурации
 - `ResolveNpgsqlDbType` (internal static) — определение `NpgsqlDbType` по типу PostgreSQL

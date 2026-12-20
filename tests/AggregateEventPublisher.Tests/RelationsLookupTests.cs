@@ -14,6 +14,47 @@ public class RelationsLookupTests
     }
 
     [Fact]
+    public void IsConfigured_WithConfiguredEntity_ReturnsTrue()
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>
+        {
+            { "contracts", new RelationEntry { PkColumn = "contract_id", TargetColumn = "contract_id" } }
+        });
+
+        // Act & Assert
+        Assert.True(lookup.IsConfigured("contracts"));
+    }
+
+    [Fact]
+    public void IsConfigured_WithUnknownEntity_ReturnsFalse()
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>
+        {
+            { "contracts", new RelationEntry { PkColumn = "contract_id", TargetColumn = "contract_id" } }
+        });
+
+        // Act & Assert
+        Assert.False(lookup.IsConfigured("payments"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void IsConfigured_WithNullOrEmptyEntity_ReturnsFalse(string? entity)
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>
+        {
+            { "contracts", new RelationEntry { PkColumn = "contract_id", TargetColumn = "contract_id" } }
+        });
+
+        // Act & Assert
+        Assert.False(lookup.IsConfigured(entity!));
+    }
+
+    [Fact]
     public async Task LookupIdAsync_WithNoRelations_ShouldReturnNull()
     {
         // Arrange

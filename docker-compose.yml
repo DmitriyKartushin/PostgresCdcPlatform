@@ -52,7 +52,7 @@ services:
       - /bin/bash
       - -ec
       - |
-        for script in 00-user.sql 01-init.sql 02-cdc-user.sql 03-processed-messages.sql 04-seed.sql; do
+        for script in 00-user.sql 01-init.sql 02-cdc-user.sql 04-seed.sql; do
           echo "Applying $$script..."
           psql -h prime-db -U postgres -d prime_db -v ON_ERROR_STOP=1 -f "/scripts/$$script"
         done
