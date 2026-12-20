@@ -6,14 +6,13 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 
 | `Provider` | Целевая БД | Классы |
 |------------|------------|--------|
-| `Mssql` (по умолчанию) | Microsoft SQL Server | [`IntegrationRepository`](../../src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs), [`DeduplicationStore`](../../src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) |
-| `Postgres` | PostgreSQL (Npgsql) | [`PostgresIntegrationRepository`](../../src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs), [`PostgresDeduplicationStore`](../../src/KafkaDbSinkRouter/Repositories/PostgresDeduplicationStore.cs) |
+| `Mssql` (по умолчанию) | Microsoft SQL Server | [`IntegrationRepository`](../../src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) |
+| `Postgres` | PostgreSQL (Npgsql) | [`PostgresIntegrationRepository`](../../src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs) |
 
 Сервис обеспечивает:
 
-- **идемпотентную запись** (`INSERT ... WHERE NOT EXISTS` для MSSQL / `INSERT ... ON CONFLICT ... DO NOTHING` для PostgreSQL, `UPDATE` с fallback на `INSERT`, идемпотентный `DELETE`)
-- **дедупликацию** сообщений по `(topic, partition, offset)` в таблице `cdc.processed_messages`
-- **ручной коммит offset** (`EnableAutoCommit = false`) — только после успешной обработки или пропуска дубликата
+- **идемпотентную запись** (`INSERT ... WHERE NOT EXISTS` для MSSQL / `INSERT ... ON CONFLICT ... DO NOTHING` для PostgreSQL, `UPDATE` с fallback на `INSERT`, идемпотентный `DELETE`) — повторная обработка сообщения безопасна без отдельного журнала обработанных offset'ов
+- **ручной коммит offset** (`EnableAutoCommit = false`) — только после успешной обработки (или отправки сообщения в DLQ)
 - **DLQ** `prime.cdc.dlq` для сообщений, которые не удалось десериализовать или записать
 - **защиту от SQL-инъекций** — идентификаторы (схема, таблица, колонка) валидируются, значения передаются только через параметры
 
@@ -24,17 +23,15 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 │  prime.cdc  │────▶│    Kafka     │────▶│ CdcConsumer     │────▶│ IntegrationWriter│
 └─────────────┘     │   Consumer   │     │ Service         │     │                  │
                     │ (manual      │     │                 │     └────────┬─────────┘
-                    │  commit)     │     └───┬─────────┬───┘              │
-                    └──────────────┘         │         │                  ▼
-                                             │         │        ┌──────────────────────┐
-                                             │         │        │ IntegrationRepository│
-                                             ▼         ▼        │      (MSSQL)         │
-                                  ┌────────────────┐ ┌────────┐ └──────────┬───────────┘
-                                  │ cdc.processed_ │ │ Kafka  │            │
-                                  │ messages (MSSQL)│ │ DLQ    │            ▼
-                                  └────────────────┘ │prime.cdc│   IntegrationDB
-                                                     │ .dlq   │   (MSSQL)
-                                                     └────────┘
+                    │  commit)     │     └────────┬────────┘              │
+                    └──────────────┘              │                       ▼
+                                                  │            ┌──────────────────────────────────┐
+                                                  ▼            │ IntegrationRepository (MSSQL)    │
+                                       ┌────────────────────┐  │ PostgresIntegrationRepository    │
+                                       │ Kafka DLQ          │  │ (PostgreSQL)                     │
+                                       │ prime.cdc.dlq      │  └────────────────┬─────────────────┘
+                                       └────────────────────┘                   ▼
+                                                                      IntegrationDB (MSSQL/PostgreSQL)
 ```
 
 ## Компоненты
@@ -45,12 +42,13 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 
 1. Подписывается на входные топики (`Kafka:Topics`, по умолчанию `prime.cdc`) в группе `kafka-db-sink-router`
 2. Работает с **ручным коммитом offset** (`EnableAutoCommit = false`, `AutoOffsetReset = Earliest`)
-3. Проверяет `IDeduplicationStore.IsProcessedAsync(topic, partition, offset)`. Если сообщение уже обработано — логирует debug, коммитит offset и пропускает сообщение
-4. Десериализует JSON в [`CdcMessage`](../../src/Shared/CdcMessage.cs)
-5. Вызывает `IntegrationWriter.WriteAsync`
-6. После успешной обработки (включая отправку в DLQ) вызывает `IDeduplicationStore.MarkProcessedAsync` и коммитит offset (`CommitSafely`)
-7. Если обработка или публикация в DLQ завершились ошибкой — offset **не** помечается и **не** коммитится, сообщение будет обработано повторно
-8. `ConsumeException` и `KafkaException` при чтении логируются, цикл продолжается
+3. Десериализует JSON в [`CdcMessage`](../../src/Shared/CdcMessage.cs)
+4. Вызывает `IntegrationWriter.WriteAsync`
+5. После успешной обработки (включая отправку в DLQ) коммитит offset (`CommitSafely`)
+6. Если обработка завершилась ошибкой — сообщение отправляется в DLQ, offset **не** коммитится, и оно может быть обработано повторно (повторная запись безопасна за счёт идемпотентности репозитория)
+7. `ConsumeException` и `KafkaException` при чтении логируются, цикл продолжается
+
+Отдельного журнала обработанных сообщений (таблица `cdc.processed_messages` в целевой БД) sink **не использует**: source-of-truth о прогрессе — закоммиченные offset'ы consumer group в Kafka, а от дублей защищает идемпотентность записи (`INSERT ... DO NOTHING` / `UPDATE` / `DELETE`).
 
 **DLQ:** ошибки десериализации (`JsonException`), `null` после десериализации и любые исключения обработки отправляются в топик `Kafka:DlqTopic` (`prime.cdc.dlq`) через `IDeadLetterPublisher` ([`KafkaDeadLetterPublisher`](../../src/Shared/KafkaDeadLetterPublisher.cs)). Формат DLQ-сообщения:
 
@@ -157,44 +155,6 @@ DELETE FROM "prime"."payments" WHERE "payment_id" = @payment_id
 
 Если тип неизвестен или значение не парсится — возвращается исходная строка. Для `INSERT`/`UPDATE` при `FormatException`/`OverflowException` значение заменяется на `null` с warning-логом. `JsonElement` (после десериализации) разворачивается в нативное значение. `NULL`-значения ключа недопустимы (`InvalidOperationException`).
 
-### DeduplicationStore (MSSQL, `Provider=Mssql`)
-
-[`DeduplicationStore.cs`](../../src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) реализует [`IDeduplicationStore`](../../src/Shared/IDeduplicationStore.cs) поверх MSSQL-таблицы `cdc.processed_messages`:
-
-```sql
-CREATE TABLE cdc.processed_messages (
-    topic NVARCHAR(255) NOT NULL,
-    partition_id INT NOT NULL,
-    kafka_offset BIGINT NOT NULL,
-    processed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT PK_cdc_processed_messages PRIMARY KEY (topic, partition_id, kafka_offset)
-);
-```
-
-- `IsProcessedAsync` — `SELECT CASE WHEN EXISTS(...) THEN 1 ELSE 0 END`
-- `MarkProcessedAsync` — `INSERT ... SELECT ... WHERE NOT EXISTS`
-
-Таблица создаётся миграцией [`db/init/integration/02-processed-messages.sql`](../../db/init/integration/02-processed-messages.sql), которая применяется one-shot сервисом `integration-init` из `docker-compose.yml`.
-
-### PostgresDeduplicationStore (PostgreSQL, `Provider=Postgres`)
-
-[`PostgresDeduplicationStore.cs`](../../src/KafkaDbSinkRouter/Repositories/PostgresDeduplicationStore.cs) реализует тот же интерфейс поверх PostgreSQL-таблицы `cdc.processed_messages`:
-
-```sql
-CREATE TABLE cdc.processed_messages (
-    topic TEXT NOT NULL,
-    partition_id INTEGER NOT NULL,
-    kafka_offset BIGINT NOT NULL,
-    processed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (topic, partition_id, kafka_offset)
-);
-```
-
-- `IsProcessedAsync` — `SELECT EXISTS (...)`
-- `MarkProcessedAsync` — `INSERT ... ON CONFLICT (topic, partition_id, kafka_offset) DO NOTHING`
-
-Схема и таблица создаются идемпотентными скриптами [`db/init/integration-postgres/01-init.sql`](../../db/init/integration-postgres/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration-postgres/02-processed-messages.sql), которые применяются one-shot сервисом `integration-postgres-init` из `docker-compose.yml` к БД `integration_db` (`integration-postgres:5432`, с хоста — `localhost:5435`). Та же схема без IDENTITY, что и в MSSQL: ID приходят из `prime_db` через CDC.
-
 ## Конфигурация
 
 [`appsettings.json`](../../src/KafkaDbSinkRouter/appsettings.json):
@@ -226,16 +186,17 @@ dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
 
 ## Структура IntegrationDB
 
-MSSQL-таблицы создаются миграциями [`db/init/integration/01-init.sql`](../../db/init/integration/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration/02-processed-messages.sql), PostgreSQL-таблицы — [`db/init/integration-postgres/01-init.sql`](../../db/init/integration-postgres/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration-postgres/02-processed-messages.sql):
+MSSQL-таблицы создаются миграцией [`db/init/integration/01-init.sql`](../../db/init/integration/01-init.sql) (сервис `integration-init`), PostgreSQL-таблицы — [`db/init/integration-postgres/01-init.sql`](../../db/init/integration-postgres/01-init.sql) (сервис `integration-postgres-init`):
 
 | Таблица | Описание | Ключевые колонки |
 |---------|----------|------------------|
 | `prime.contracts` | Договоры | `contract_id` |
 | `prime.accounts` | Счета | `account_id` |
 | `prime.payments` | Платежи | `payment_id` |
-| `cdc.processed_messages` | Дедупликация Kafka-сообщений | `(topic, partition_id, kafka_offset)` |
 
-Все первичные ключи — без `IDENTITY`/автогенерации: источник истины — PostgreSQL (`prime_db`), ID приходят через CDC.
+Все первичные ключи — без `IDENTITY`/автогенерации: источник истины — PostgreSQL (`prime_db`), ID приходят через CDC. Служебных таблиц дедупликации в целевой БД нет.
+
+PostgreSQL-цель (БД `integration_db`, `integration-postgres:5432`, с хоста — `localhost:5435`) содержит ту же схему без IDENTITY, что и MSSQL-цель.
 
 ### Именование таблиц
 
@@ -266,9 +227,7 @@ src/KafkaDbSinkRouter/
 │   ├── IIntegrationRepository.cs
 │   ├── CdcFieldConverter.cs          # Общая валидация идентификаторов и конвертация pgoutput-значений
 │   ├── IntegrationRepository.cs      # MSSQL-провайдер (Dapper)
-│   ├── DeduplicationStore.cs         # MSSQL-дедупликация
-│   ├── PostgresIntegrationRepository.cs  # PostgreSQL-провайдер (Npgsql)
-│   └── PostgresDeduplicationStore.cs     # PostgreSQL-дедупликация
+│   └── PostgresIntegrationRepository.cs  # PostgreSQL-провайдер (Npgsql)
 └── Writers/
     └── IntegrationWriter.cs
 ```

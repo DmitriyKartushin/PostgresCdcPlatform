@@ -7,7 +7,8 @@ namespace KafkaDbSinkRouter;
 
 /// <summary>
 /// Читает CDC-события из Kafka и записывает в Integration Database.
-/// Использует ручной коммит offset, дедупликацию и DLQ для проблемных сообщений.
+/// Использует ручной коммит offset и DLQ для проблемных сообщений;
+/// повторная обработка безопасна за счёт идемпотентности записи.
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
@@ -19,7 +20,6 @@ public class CdcConsumerService : BackgroundService
 
     private readonly IConsumer<string, string> _consumer;
     private readonly IntegrationWriter _integrationWriter;
-    private readonly IDeduplicationStore _deduplicationStore;
     private readonly IDeadLetterPublisher _deadLetterPublisher;
     private readonly ILogger<CdcConsumerService> _logger;
     private readonly List<string> _topics;
@@ -31,7 +31,6 @@ public class CdcConsumerService : BackgroundService
     /// <param name="groupId">Consumer group.</param>
     /// <param name="topics">Список входных топиков.</param>
     /// <param name="integrationWriter">Писатель в IntegrationDB.</param>
-    /// <param name="deduplicationStore">Хранилище обработанных сообщений.</param>
     /// <param name="deadLetterPublisher">Публикатор в DLQ.</param>
     /// <param name="logger">Логгер.</param>
     public CdcConsumerService(
@@ -39,14 +38,12 @@ public class CdcConsumerService : BackgroundService
         string groupId,
         List<string> topics,
         IntegrationWriter integrationWriter,
-        IDeduplicationStore deduplicationStore,
         IDeadLetterPublisher deadLetterPublisher,
         ILogger<CdcConsumerService> logger)
         : this(
             CreateConsumer(bootstrapServers, groupId, logger),
             topics,
             integrationWriter,
-            deduplicationStore,
             deadLetterPublisher,
             logger)
     {
@@ -56,13 +53,11 @@ public class CdcConsumerService : BackgroundService
         IConsumer<string, string> consumer,
         List<string> topics,
         IntegrationWriter integrationWriter,
-        IDeduplicationStore deduplicationStore,
         IDeadLetterPublisher deadLetterPublisher,
         ILogger<CdcConsumerService> logger)
     {
         _consumer = consumer ?? throw new ArgumentNullException(nameof(consumer));
         _integrationWriter = integrationWriter ?? throw new ArgumentNullException(nameof(integrationWriter));
-        _deduplicationStore = deduplicationStore ?? throw new ArgumentNullException(nameof(deduplicationStore));
         _deadLetterPublisher = deadLetterPublisher ?? throw new ArgumentNullException(nameof(deadLetterPublisher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _topics = topics ?? throw new ArgumentNullException(nameof(topics));
@@ -104,20 +99,7 @@ public class CdcConsumerService : BackgroundService
 
                 try
                 {
-                    var alreadyProcessed = await _deduplicationStore.IsProcessedAsync(
-                        result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
-                    if (alreadyProcessed)
-                    {
-                        _logger.LogDebug(
-                            "Skipping already processed message: topic={Topic}, partition={Partition}, offset={Offset}",
-                            result.Topic, result.Partition.Value, result.Offset.Value);
-                        CommitSafely(result);
-                        continue;
-                    }
-
                     await ProcessMessageAsync(result, stoppingToken);
-                    await _deduplicationStore.MarkProcessedAsync(
-                        result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
                     CommitSafely(result);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

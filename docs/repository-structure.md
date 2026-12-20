@@ -54,16 +54,14 @@ PostgresCdcPlatform/
 │   │   ├── KafkaDbSinkRouter.csproj
 │   │   ├── appsettings.json
 │   │   ├── Program.cs               # Выбор провайдера по Provider (Mssql/Postgres)
-│   │   ├── CdcConsumerService.cs    # Consumer Kafka + dedup/DLQ
+│   │   ├── CdcConsumerService.cs    # Consumer Kafka + DLQ
 │   │   ├── Config/
 │   │   │   └── AppSettings.cs
 │   │   ├── Repositories/
 │   │   │   ├── IIntegrationRepository.cs
 │   │   │   ├── CdcFieldConverter.cs             # Общая валидация идентификаторов и конвертация значений
 │   │   │   ├── IntegrationRepository.cs         # MSSQL (Dapper)
-│   │   │   ├── DeduplicationStore.cs            # MSSQL cdc.processed_messages
-│   │   │   ├── PostgresIntegrationRepository.cs # PostgreSQL (Npgsql, ON CONFLICT DO NOTHING)
-│   │   │   └── PostgresDeduplicationStore.cs    # PostgreSQL cdc.processed_messages
+│   │   │   └── PostgresIntegrationRepository.cs # PostgreSQL (Npgsql, ON CONFLICT DO NOTHING)
 │   │   ├── Writers/
 │   │   │   └── IntegrationWriter.cs
 │   │   └── Properties/
@@ -128,11 +126,9 @@ PostgresCdcPlatform/
 │       │   ├── 03-processed-messages.sql
 │       │   └── 04-seed.sql            # Демо-данные (вставляются, только если prime.contracts пуста)
 │       ├── integration/
-│       │   ├── 01-init.sql
-│       │   └── 02-processed-messages.sql
+│       │   └── 01-init.sql
 │       ├── integration-postgres/      # Альтернативный Postgres-sink (Provider=Postgres)
-│       │   ├── 01-init.sql
-│       │   └── 02-processed-messages.sql
+│       │   └── 01-init.sql
 │       └── test-cdc/
 │           └── setup-logical-replication.sql
 │

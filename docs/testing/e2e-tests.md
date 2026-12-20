@@ -40,8 +40,8 @@ docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-pub
 One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-init` и `kafka-init` создают:
 
 - prime-db: схему `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`, publication `prime_pub`, slot `prime_slot`, таблицу `cdc.processed_messages`, пользователей `prime_user`/`cdc_reader`; демо-данные (`04-seed.sql` — 2 договора, 2 счёта, 3 платежа) добавляются, только если `prime.contracts` пуста
-- БД `integration` (MSSQL), схемы `prime` и `cdc`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments` и `cdc.processed_messages`
-- БД `integration_db` (PostgreSQL, `integration-postgres`, порт `5435`) — та же схема `prime` и `cdc.processed_messages` для `Provider=Postgres`
+- БД `integration` (MSSQL), схема `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`
+- БД `integration_db` (PostgreSQL, `integration-postgres`, порт `5435`) — та же схема `prime` для `Provider=Postgres`
 - топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq`
 
 Все init-скрипты идемпотентны и применяются на каждом `docker compose up` (в том числе на существующих volumes), поэтому ручной запуск SQL-скриптов не нужен. Демо-данные (`Prime.Family`, `Prime.Extended`, `PAY-SEED-*`) не мешают E2E-тестам: тесты используют собственные `product_code` с префиксом `E2E_` и чистят только их.
@@ -114,8 +114,7 @@ One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-
 
 ```bash
 docker exec integration-postgres psql -U integration_user -d integration_db \
-  -c "SELECT contract_id, product_code, status FROM prime.contracts ORDER BY contract_id;" \
-  -c "SELECT count(*) FROM cdc.processed_messages;"
+  -c "SELECT contract_id, product_code, status FROM prime.contracts ORDER BY contract_id;"
 ```
 
 Ожидаемый результат прогона `e2e-test.ps1` при работающем Postgres-sink: INSERT/UPDATE/DELETE договора синхронизируются в `integration-postgres` так же, как в MSSQL (в логах sink — `CDC synced: product=prime entity=contracts key=contract_id=... op=...`); записи серии `E2E_*` в конце удаляются и из PostgreSQL-цели через CDC.
@@ -149,7 +148,7 @@ docker compose up -d
 - Проверьте логи: `docker compose logs`
 - Проверьте, что CDC-сервисы (PrimeCdcRouter, KafkaDbSinkRouter) запущены
 - Проверьте DLQ-топик `prime.cdc.dlq` (в Kafka UI на http://localhost:8080) на наличие ошибок обработки
-- Проверьте таблицу дедупликации `cdc.processed_messages` в базе `integration`
+- Проверьте закоммиченные offset'ы consumer group `kafka-db-sink-router` (`docker exec kafka kafka-consumer-groups --bootstrap-server localhost:9092 --describe --group kafka-db-sink-router`)
 
 ### Ошибки подключения к PostgreSQL
 

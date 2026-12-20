@@ -37,12 +37,6 @@ try
             var logger = sp.GetRequiredService<ILogger<PostgresIntegrationRepository>>();
             return new PostgresIntegrationRepository(appSettings.ConnectionString, logger);
         });
-
-        builder.Services.AddSingleton<IDeduplicationStore>(sp =>
-        {
-            var logger = sp.GetRequiredService<ILogger<PostgresDeduplicationStore>>();
-            return new PostgresDeduplicationStore(appSettings.ConnectionString, logger);
-        });
     }
     else
     {
@@ -50,12 +44,6 @@ try
         {
             var logger = sp.GetRequiredService<ILogger<IntegrationRepository>>();
             return new IntegrationRepository(appSettings.ConnectionString, logger);
-        });
-
-        builder.Services.AddSingleton<IDeduplicationStore>(sp =>
-        {
-            var logger = sp.GetRequiredService<ILogger<DeduplicationStore>>();
-            return new DeduplicationStore(appSettings.ConnectionString, logger);
         });
     }
 
@@ -79,7 +67,6 @@ try
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
         var integrationWriter = sp.GetRequiredService<IntegrationWriter>();
-        var deduplicationStore = sp.GetRequiredService<IDeduplicationStore>();
         var deadLetterPublisher = sp.GetRequiredService<IDeadLetterPublisher>();
         var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
         return new CdcConsumerService(
@@ -87,7 +74,6 @@ try
             settings.GroupId,
             settings.Topics,
             integrationWriter,
-            deduplicationStore,
             deadLetterPublisher,
             logger);
     });

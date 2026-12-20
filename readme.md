@@ -113,11 +113,11 @@ KafkaDbSinkRouter
 **KafkaDbSinkRouter:**
 
 - читает `prime.cdc`
-- записывает данные в Integration Database (MSSQL)
+- записывает данные в Integration Database (MSSQL или PostgreSQL — выбор через `Provider`)
 - использует схему `[product].[entity]` для таблиц
-- дедуплицирует сообщения по `(topic, partition, offset)` в таблице `cdc.processed_messages`
+- идемпотентно применяет INSERT/UPDATE/DELETE (повторная обработка безопасна, отдельный журнал offset'ов не ведётся)
 - проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
-- коммитит offset вручную (только после успешной обработки или пропуска дубликата)
+- коммитит offset вручную (только после успешной обработки)
 
 ---
 
@@ -315,19 +315,18 @@ KafkaDbSinkRouter — универсальный Sink-сервис для син
 - Таблицы создаются по схеме `[product].[entity]` (MSSQL) / `"product"."entity"` (PostgreSQL) — например: `prime.contracts`, `prime.accounts`, `prime.payments`
 - Идемпотентность: `INSERT ... SELECT ... WHERE NOT EXISTS` (MSSQL) / `INSERT ... ON CONFLICT (...) DO NOTHING` (PostgreSQL), `UPDATE` с fallback на `INSERT` при 0 затронутых строк, идемпотентный `DELETE`
 - Идентификаторы (схема, таблица, колонка) валидируются regex `^[A-Za-z_][A-Za-z0-9_]*$` (до 128 символов); значения передаются только через параметры
-- Дедупликация по `(topic, partition, offset)` в таблице `cdc.processed_messages` (MSSQL: `DeduplicationStore`, PostgreSQL: `PostgresDeduplicationStore`)
 - Ошибки десериализации/обработки → DLQ `prime.cdc.dlq`
 - Ручной коммит offset (`EnableAutoCommit = false`)
+- Отдельного журнала обработанных сообщений нет: прогресс — закоммиченные offset'ы consumer group, защита от дублей — идемпотентность записи
 
 **Репозиторий:**
 - [`IIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IIntegrationRepository.cs) — интерфейс
 - [`CdcFieldConverter`](src/KafkaDbSinkRouter/Repositories/CdcFieldConverter.cs) — общая валидация идентификаторов и конвертация pgoutput-значений
-- [`IntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) + [`DeduplicationStore`](src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) — MSSQL-провайдер
-- [`PostgresIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs) + [`PostgresDeduplicationStore`](src/KafkaDbSinkRouter/Repositories/PostgresDeduplicationStore.cs) — PostgreSQL-провайдер
+- [`IntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) — MSSQL-провайдер
+- [`PostgresIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs) — PostgreSQL-провайдер
 
 **Структура IntegrationDB (по схемам):**
 - `prime.contracts`, `prime.accounts`, `prime.payments`
-- `cdc.processed_messages`
 
 👉 Подробное описание KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
 
@@ -339,10 +338,9 @@ Integration Database хранит данные из домена Prime. Осно
 
 **Структура:**
 - Таблицы разделены по схемам: `[product].[entity]` (`prime.contracts`, `prime.accounts`, `prime.payments`)
-- Служебная схема `cdc`: `cdc.processed_messages` (дедупликация Kafka-сообщений)
 - Foreign keys и индексы для производительности
 
-MSSQL-схема создаётся `db/init/integration/*` (сервис `integration-init`), PostgreSQL-схема — `db/init/integration-postgres/*` (сервис `integration-postgres-init`).
+MSSQL-схема создаётся `db/init/integration/01-init.sql` (сервис `integration-init`), PostgreSQL-схема — `db/init/integration-postgres/01-init.sql` (сервис `integration-postgres-init`).
 
 ---
 
@@ -391,7 +389,7 @@ dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
 
 Либо в `docker-compose.yml` в `environment` сервиса `kafka-db-sink-router` заменить `Provider`/`ConnectionString` на закомментированные значения для `integration-postgres` (и сменить `Kafka__GroupId`, если оба sink работают одновременно). Проверка данных: `docker exec integration-postgres psql -U integration_user -d integration_db -c "SELECT * FROM prime.contracts;"`.
 
-> При старте с `Earliest` и пустой таблицей `cdc.processed_messages` sink воспроизводит всю историю топика; события из разных партиций (`contracts`/`accounts`/`payments` партиционируются по ключу) могут прийти не в порядке FK-зависимостей — такие сообщения уходят в DLQ (`prime.cdc.dlq`) и не блокируют остальные.
+> При старте новой consumer group (`AutoOffsetReset = Earliest`) sink воспроизводит всю историю топика (повторная запись безопасна благодаря идемпотентности); события из разных партиций (`contracts`/`accounts`/`payments` партиционируются по ключу) могут прийти не в порядке FK-зависимостей — такие сообщения уходят в DLQ (`prime.cdc.dlq`) и не блокируют остальные.
 
 ## Логи сервисов
 

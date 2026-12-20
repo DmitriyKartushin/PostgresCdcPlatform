@@ -109,9 +109,6 @@ services:
         echo 'Applying schema and tables from 01-init.sql...'
         /opt/mssql-tools18/bin/sqlcmd -S integration-db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b \
           -d integration -i /scripts/01-init.sql
-        echo 'Applying deduplication schema from 02-processed-messages.sql...'
-        /opt/mssql-tools18/bin/sqlcmd -S integration-db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b \
-          -d integration -i /scripts/02-processed-messages.sql
         echo 'Init completed successfully'
     volumes:
       - ./db/init/integration:/scripts:ro
@@ -163,7 +160,7 @@ services:
       - /bin/bash
       - -ec
       - |
-        for script in 01-init.sql 02-processed-messages.sql; do
+        for script in 01-init.sql; do
           echo "Applying $$script..."
           psql -h integration-postgres -U integration_user -d integration_db -v ON_ERROR_STOP=1 -f "/scripts/$$script"
         done
