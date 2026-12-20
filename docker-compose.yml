@@ -120,25 +120,13 @@ services:
     restart: "no"
 
   # ============================================
-  # Kafka (KRaft mode)
-  # Брокер работает в KRaft-режиме (broker + controller в одном процессе).
-  # Zookeeper оставлен для совместимости со старыми инструментами и не используется брокером.
+  # Kafka (KRaft mode, без ZooKeeper)
+  # Брокер работает в KRaft-режиме (broker + controller в одном процессе),
+  # метаданные хранит сам Kafka в volume kafka-data.
   # ============================================
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.5.14
-    container_name: zookeeper
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
-    networks:
-      - cdc-network
-    restart: unless-stopped
-
   kafka:
     image: confluentinc/cp-kafka:8.1.3
     container_name: kafka
-    depends_on:
-      - zookeeper
     ports:
       - "9092:9092"
       - "9093:9093"
