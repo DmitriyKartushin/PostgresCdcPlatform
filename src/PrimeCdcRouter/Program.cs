@@ -1,3 +1,5 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using PrimeCdcRouter;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
@@ -8,6 +10,19 @@ using Shared.Observability;
 try
 {
     var builder = Host.CreateApplicationBuilder(args);
+
+    // Структурированные логи в JSON: поля сообщения (State) и области видимости
+    // становятся отдельными JSON-полями, которые Alloy извлекает в Loki structured metadata.
+    builder.Logging.AddJsonConsole(options =>
+    {
+        options.IncludeScopes = true;
+        options.UseUtcTimestamp = true;
+        options.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
+        options.JsonWriterOptions = new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+    });
 
     var cdcSettings = new CdcSettings();
     builder.Configuration.Bind(cdcSettings);

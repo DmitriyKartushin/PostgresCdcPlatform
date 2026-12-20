@@ -1,3 +1,5 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using AggregateEventPublisher;
 using AggregateEventPublisher.Config;
 using Shared;
@@ -8,6 +10,19 @@ using YamlDotNet.Serialization.NamingConventions;
 try
 {
     var builder = Host.CreateApplicationBuilder(args);
+
+    // Структурированные логи в JSON: поля сообщения (State) и области видимости
+    // становятся отдельными JSON-полями, которые Alloy извлекает в Loki structured metadata.
+    builder.Logging.AddJsonConsole(options =>
+    {
+        options.IncludeScopes = true;
+        options.UseUtcTimestamp = true;
+        options.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
+        options.JsonWriterOptions = new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+    });
 
     // Load domain-specific settings from YAML (relations, aggregate)
     var yamlPath = Path.Combine(AppContext.BaseDirectory, "appsettings.yaml");

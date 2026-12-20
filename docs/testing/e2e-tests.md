@@ -152,7 +152,7 @@ curl -s "http://localhost:3100/loki/api/v1/label/service/values"
 | `aggregate-event-publisher` | `cdc_events_published_total` | `aggregate_type="contract"`: INSERT +3, UPDATE +1, DELETE +3 |
 | kafka-exporter | `kafka_consumergroup_lag` | возвращается к 0 для `kafka-db-sink-router` и `aggregate-event-publisher` |
 
-В Loki при этом появляются многострочные записи с метками `project="postgrescdcplatform"`, `service`, `container`, `level="info"` (например, `CDC synced: product=prime entity=contracts ... before={...} after={...}` от sink). Предупреждений и ошибок при штатном прогоне нет — запрос `{project="postgrescdcplatform", level=~"warn|fail|crit"}` возвращает пусто.
+В Loki при этом появляются JSON-записи с метками `project="postgrescdcplatform"`, `service`, `container`, `level="info"` (например, от sink — запись с `Message`: `CDC synced: product=prime entity=contracts ... before={...} after={...}`; поля `product`, `entity`, `op`, `key`, `before`, `after` доступны как structured metadata: `{service="kafka-db-sink-router"} | entity="contracts" | op="UPDATE"`). Предупреждений и ошибок при штатном прогоне нет — запрос `{project="postgrescdcplatform", level=~"warn|fail|crit"}` возвращает пусто.
 
 Подробнее о метриках и логах: [docs/architecture/observability.md](../architecture/observability.md).
 

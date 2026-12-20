@@ -98,11 +98,15 @@ Alloy подключается к Docker daemon через `/var/run/docker.sock
 3. `loki.source.docker` — читает логи и добавляет метку `project="postgrescdcplatform"`.
 4. `loki.process`:
    - `stage.docker` — разбирает docker-формат строк (время, stream, partial-флаги);
-   - `stage.multiline` — склеивает многострочные записи стандартного .NET-логгера (`firstline = "^(trce|dbug|info|warn|fail|crit):"`, `max_wait_time = "500ms"`, `max_lines = 128`): заголовок `info: Namespace.Type[0]` и следующие строки сообщения/исключения становятся одной записью;
-   - `stage.regex` + `stage.labels` — извлекает уровень из заголовка и кладёт в метку `level` (`trce`/`dbug`/`info`/`warn`/`fail`/`crit`).
+   - `stage.match` для .NET-сервисов (`service=~"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher"`):
+     - `stage.json` разбирает JSON-запись консольного JSON-форматтера (`Timestamp`, `LogLevel`, `Category`, `Message`, `State`, `Scopes`) и извлекает уровень, категорию, сообщение и поля шаблона сообщения из `State` (`Product`, `Entity`, `Op`, `EntityKey`, `Before`, `After`, счётчики, `Topic`/`Partition`/`Offset`, `Type`/`Id`/`EventType`, `Reason`);
+     - `stage.template` переводит `LogLevel` в короткое имя метки `level` (`info`/`warn`/`fail`/`crit`/`dbug`/`trce`);
+     - `stage.labels` добавляет метку `level`;
+     - `stage.structured_metadata` добавляет извлечённые поля как structured metadata Loki: `category`, `product`, `entity`, `op`, `key`, `before`, `after`, `beforeCount`, `afterCount`, `keyCount`, `topic`, `partition`, `offset`, `aggregateType`, `aggregateId`, `eventType`, `reason`;
+   - прочие контейнеры и не-JSON строки (например, `Console.Error` при ошибках конфигурации) проходят без изменений.
 5. `loki.write` — отправляет записи в `http://loki:3100/loki/api/v1/push`.
 
-Итоговые метки streams в Loki: `project`, `service`, `container`, `stream` (если присутствует в docker-логе), `level` (для логов .NET-сервисов). Собираются логи **всех** контейнеров проекта, не только .NET-сервисов.
+Итоговые метки streams в Loki: `project`, `service`, `container`, `stream` (если присутствует в docker-логе), `level` (для логов .NET-сервисов). Поля каждого .NET-лога (`product`, `entity`, `op`, `key`, `before`, `after`, ...) хранятся как **structured metadata** — в Loki 3.x они доступны в фильтрах LogQL (`| entity="contracts"`), но не создают новых streams (в отличие от меток). Собираются логи **всех** контейнеров проекта, не только .NET-сервисов.
 
 Примеры запросов LogQL:
 
@@ -118,9 +122,15 @@ Alloy подключается к Docker daemon через `/var/run/docker.sock
 
 # Ошибки с текстом
 {project="postgrescdcplatform", level="fail"} |= "Failed to"
+
+# Логи синхронизации конкретной сущности (фильтры по structured metadata)
+{project="postgrescdcplatform", service="kafka-db-sink-router"} | entity="contracts" | op="UPDATE"
+
+# Debug-логи CDC-сервисов с полем product
+{project="postgrescdcplatform", service=~"prime-cdc-router|kafka-db-sink-router", level="dbug"} | product="prime"
 ```
 
-> `Serilog` в проекте не используется: сервисы пишут через встроенный `Microsoft.Extensions.Logging` в формате `level: Namespace.Type[0]` + отступы, который и разбирает Alloy.
+> .NET-сервисы пишут через встроенный `Microsoft.Extensions.Logging` с JSON-консольным форматтером (`builder.Logging.AddJsonConsole(...)` в `Program.cs` каждого сервиса): одна JSON-строка на запись, свойства шаблона сообщения (`_logger.LogDebug("... entity={Entity}", ...)`) — в объекте `State` (аналог `WithField` в Go-логгерах), области видимости — в `Scopes`. `Serilog` в проекте не используется; Alloy разбирает JSON и переносит поля `State` в structured metadata Loki.
 
 ---
 

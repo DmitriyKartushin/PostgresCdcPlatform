@@ -127,6 +127,7 @@
 - `LogCritical` — для критических ошибок при старте (нет конфигурации)
 - Для фатальных ошибок при старте используй `Console.Error.WriteLine()`, не `Log.Fatal`
 - Не логируй чувствительные данные (пароли, PII, строки подключения)
+- Консольный вывод сервисов — JSON (`builder.Logging.AddJsonConsole(...)` в `Program.cs`): поля шаблона сообщения попадают в `State` JSON, а Alloy переносит их в structured metadata Loki
 - В unit-тестах используй `NullLoggerFactory.Instance.CreateLogger<T>()` или `TestLogger.Create<T>()`
 
 # =============================================================================

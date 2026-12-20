@@ -1,3 +1,5 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using KafkaDbSinkRouter;
 using KafkaDbSinkRouter.Config;
 using KafkaDbSinkRouter.Repositories;
@@ -8,6 +10,19 @@ using Shared.Observability;
 try
 {
     var builder = Host.CreateApplicationBuilder(args);
+
+    // Структурированные логи в JSON: поля сообщения (State) и области видимости
+    // становятся отдельными JSON-полями, которые Alloy извлекает в Loki structured metadata.
+    builder.Logging.AddJsonConsole(options =>
+    {
+        options.IncludeScopes = true;
+        options.UseUtcTimestamp = true;
+        options.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
+        options.JsonWriterOptions = new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+    });
 
     var appSettings = new AppSettings();
     builder.Configuration.Bind(appSettings);

@@ -414,13 +414,15 @@ docker compose logs -f
 
 Что видно в логах при прохождении CDC-потока:
 
+`.NET`-сервисы пишут логи в JSON (structured logging через встроенный `Microsoft.Extensions.Logging`, `AddJsonConsole`): поля шаблона сообщения лежат в `State` и в Loki доступны как structured metadata (`| product="prime"`, `| entity="contracts"`, `| op="UPDATE"`). В таблице — сообщения из поля `Message`:
+
 | Сервис | Сообщения |
 |--------|-----------|
 | `prime-cdc-router` | `Starting WAL reader (pgoutput)...`, `CDC INSERT/UPDATE/DELETE prime.{table} → prime.cdc`, `Published CDC message to prime.cdc: table=..., op=..., partition=[..], offset=...` |
-| `kafka-db-sink-router` | `CDC synced: product=prime entity=... key=... op=... before={...} after={...}` (значения полей до/после изменения в JSON) |
+| `kafka-db-sink-router` | `CDC synced: product=prime entity=... key=... op=... before={...} after={...}` (значения полей до/после изменения в JSON; поля `product`, `entity`, `op`, `key`, `before`, `after` также в `State`) |
 | `aggregate-event-publisher` | `Published aggregate event: aggregateType=contract, aggregateId=..., eventType=..., partition=[..], offset=...` |
 
-Уровни логирования заданы в `appsettings.json` сервисов: `Default: Information` и `Debug` для `PrimeCdcRouter.WAL.WalReader`, `PrimeCdcRouter.Kafka.KafkaPublisher`, `AggregateEventPublisher.EventPublisher`. Ошибки и предупреждения (`warn:`/`fail:`) видны в тех же логах.
+Уровни логирования заданы в `appsettings.json` сервисов: `Default: Information` и `Debug` для `PrimeCdcRouter.WAL.WalReader`, `PrimeCdcRouter.Kafka.KafkaPublisher`, `AggregateEventPublisher.EventPublisher`. Ошибки и предупреждения видны в тех же JSON-логах (`"LogLevel":"Warning"`/`"Error"`; в Loki — метка `level="warn"`/`"fail"`).
 
 Чтобы наблюдать поток в реальном времени, запустите логи в одном терминале, а данные добавляйте/меняйте в другом.
 
@@ -551,6 +553,6 @@ curl -s http://localhost:3100/ready
 - `cdc_kafka_publish_errors_total`, `cdc_kafka_consume_errors_total`, `cdc_kafka_publish_seconds` — ошибки и задержки Kafka;
 - встроенные `process_*` / `dotnet_*` / `system_runtime_*` и `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset` от kafka-exporter.
 
-Логи всех контейнеров проекта собираются Alloy (`observability/alloy/config.alloy`): Docker discovery с фильтром по `com.docker.compose.project=postgrescdcplatform`, многострочная склейка записей .NET-логгера и извлечение уровня в метку `level`. В Grafana доступны две панели логов («предупреждения и ошибки» и «логи CDC-сервисов»), а также Explore → Loki.
+Логи всех контейнеров проекта собираются Alloy (`observability/alloy/config.alloy`): Docker discovery с фильтром по `com.docker.compose.project=postgrescdcplatform`. JSON-логи .NET-сервисов разбираются в поля, уровень извлекается в метку `level`, а поля сообщений (`product`, `entity`, `op`, `key`, `before`, `after`, ...) становятся structured metadata Loki (фильтры вида `| entity="contracts"`). В Grafana доступны две панели логов («предупреждения и ошибки» и «логи CDC-сервисов»), а также Explore → Loki.
 
 👉 Полное описание метрик, логов, панелей дашборда и план алертов: [docs/architecture/observability.md](docs/architecture/observability.md)

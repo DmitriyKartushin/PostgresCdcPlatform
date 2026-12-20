@@ -75,7 +75,7 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 
 - Если для `INSERT`/`UPDATE` нет данных строки (`After` и `Before` пусты) — сообщение пропускается с warning.
 - Схема берётся из `Product`, таблица — из `Entity` (в JSON — `entity`).
-- После успешного применения логируется `CDC synced: product=... entity=... key=... op=... before={...} after={...}` — значения полей строки до (`before`) и после (`after`) изменения в компактном JSON (без типов; отсутствующая строка — `null`). При `REPLICA IDENTITY = default` (PK) PostgreSQL не присылает `before` для `UPDATE`/`DELETE`, поэтому там будет `before=null`; для получения `before` включите `REPLICA IDENTITY FULL` на таблице (`ALTER TABLE prime.<table> REPLICA IDENTITY FULL;`).
+- После успешного применения логируется `CDC synced: product=... entity=... key=... op=... before={...} after={...}` — значения полей строки до (`before`) и после (`after`) изменения в компактном JSON (без типов; отсутствующая строка — `null`). Эти же значения вынесены в отдельные поля JSON-лога (`State` → structured metadata Loki: `| entity="contracts" | op="UPDATE"`). При `REPLICA IDENTITY = default` (PK) PostgreSQL не присылает `before` для `UPDATE`/`DELETE`, поэтому там будет `before=null`; для получения `before` включите `REPLICA IDENTITY FULL` на таблице (`ALTER TABLE prime.<table> REPLICA IDENTITY FULL;`).
 
 ### IntegrationRepository (MSSQL, `Provider=Mssql`)
 

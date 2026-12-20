@@ -44,21 +44,69 @@ loki.process "cdc" {
   // Разбирает формат docker-логов (время, stream, флаги partial).
   stage.docker { }
 
-  // Склеивает многострочные записи .NET-логгера:
-  // заголовок "info: Namespace.Type[0]" + строки сообщения/исключения.
-  stage.multiline {
-    firstline     = "^(trce|dbug|info|warn|fail|crit):"
-    max_wait_time = "500ms"
-    max_lines     = 128
-  }
+  // .NET-сервисы пишут структурированные логи JSON-форматтером Microsoft.Extensions.Logging:
+  // {"Timestamp":"...","EventId":0,"LogLevel":"Information","Category":"...","Message":"...","State":{...},"Scopes":[]}
+  // Поля шаблона сообщения ({Product}, {Entity}, ...) лежат в State и извлекаются в поля.
+  stage.match {
+    selector = "{service=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher\"}"
 
-  // Извлекает уровень логирования из заголовка .NET-логгера.
-  stage.regex {
-    expression = "^(?P<level>trce|dbug|info|warn|fail|crit):"
-  }
+    stage.json {
+      expressions = {
+        levelRaw      = "LogLevel",
+        category      = "Category",
+        message       = "Message",
+        product       = "State.Product",
+        entity        = "State.Entity",
+        op            = "State.Op",
+        key           = "State.EntityKey",
+        before        = "State.Before",
+        after         = "State.After",
+        beforeCount   = "State.BeforeCount",
+        afterCount    = "State.AfterCount",
+        keyCount      = "State.KeyCount",
+        topic         = "State.Topic",
+        partition     = "State.Partition",
+        offset        = "State.Offset",
+        aggregateType = "State.Type",
+        aggregateId   = "State.Id",
+        eventType     = "State.EventType",
+        reason        = "State.Reason",
+      }
+    }
 
-  stage.labels {
-    values = { level = "" }
+    // Короткие имена уровня логирования (как в прежнем текстовом формате .NET-логгера).
+    stage.template {
+      source   = "level"
+      template = "{{ if eq .levelRaw \"Information\" }}info{{ else if eq .levelRaw \"Warning\" }}warn{{ else if eq .levelRaw \"Error\" }}fail{{ else if eq .levelRaw \"Critical\" }}crit{{ else if eq .levelRaw \"Debug\" }}dbug{{ else if eq .levelRaw \"Trace\" }}trce{{ else }}{{ .levelRaw | ToLower }}{{ end }}"
+    }
+
+    stage.labels {
+      values = { level = "" }
+    }
+
+    // Поля логов (State) попадают в structured metadata Loki: доступны в запросах
+    // фильтром | product="prime", но не раздувают кардинальность меток stream.
+    stage.structured_metadata {
+      values = {
+        category      = "",
+        product       = "",
+        entity        = "",
+        op            = "",
+        key           = "",
+        before        = "",
+        after         = "",
+        beforeCount   = "",
+        afterCount    = "",
+        keyCount      = "",
+        topic         = "",
+        partition     = "",
+        offset        = "",
+        aggregateType = "",
+        aggregateId   = "",
+        eventType     = "",
+        reason        = "",
+      }
+    }
   }
 
   forward_to = [loki.write.default.receiver]
