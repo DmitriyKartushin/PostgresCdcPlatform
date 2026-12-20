@@ -3,10 +3,12 @@ PostgresCdcPlatform/
 ├── readme.md
 ├── PostgresCdcPlatform.slnx
 ├── docker-compose.yml
+├── .dockerignore
 ├── .clinerules
 ├── .gitignore
 │
 ├── src/
+│   ├── Dockerfile                     # Универсальный runtime-образ .NET-сервисов (build-arg PROJECT)
 │   ├── PostgresCdcKafkaRouter.slnx
 │   │
 │   ├── PrimeCdcRouter/              # Захват CDC из PostgreSQL → Kafka
@@ -129,5 +131,8 @@ PostgresCdcPlatform/
 │
 └── scripts/                           # Вспомогательные скрипты
     ├── add-prime-data.ps1             # Ручное добавление/изменение/просмотр данных в prime_db
+    ├── build-services.ps1             # Публикация .NET-сервисов и сборка Docker-образов
     ├── check-prime-db.sh
     └── e2e-test.ps1
+
+artifacts/                             # (генерируется) Результаты dotnet publish, в .gitignore

@@ -14,7 +14,7 @@
 11. Конфигурация сервисов
 12. KafkaDbSinkRouter
 13. Integration Database
-14. Запуск в VS Code
+14. Запуск и логи
 15. Тестирование
 
 👉 Подробная структура репозитория: [docs/repository-structure.md](docs/repository-structure.md)
@@ -343,21 +343,62 @@ Integration Database — MSSQL база данных, которая храни�
 
 ---
 
-# 14. Запуск в VS Code
+# 14. Запуск и логи
 
-Перед запуском сервисов убедитесь, что все Docker-контейнеры запущены:
+## Все сервисы в Docker Compose
+
+Инфраструктура и три .NET-сервиса (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`) запускаются одной командой `docker compose up -d`. One-shot сервисы `prime-init`, `integration-init`, `kafka-init` выполняются первыми и должны завершиться с кодом 0; .NET-сервисы стартуют после них.
+
+Сборка Docker-образов .NET-сервисов (публикует сервисы на хосте в `artifacts/publish/` и собирает образы; нужно после первого клонирования и после изменений кода сервисов):
+
+```powershell
+# Все три сервиса
+.\scripts\build-services.ps1
+
+# Только один сервис
+.\scripts\build-services.ps1 -Service PrimeCdcRouter
+```
+
+Запуск и проверка статуса:
 
 ```bash
-# Запустить инфраструктуру (PostgreSQL, Kafka, MSSQL, Kafka UI и one-shot init-сервисы)
 docker compose up -d
-
-# Проверить статус (prime-init, integration-init и kafka-init должны завершиться с кодом 0)
 docker compose ps
 ```
 
 После `docker compose up -d` база `prime_db` уже содержит схему и демо-данные — ручной запуск SQL-скриптов не требуется. `prime-init` идемпотентен и применяет `00-user.sql`, `01-init.sql`, `02-cdc-user.sql`, `03-processed-messages.sql`, `04-seed.sql` на каждом запуске (в том числе на существующих volumes).
 
-> `prime-db` доступен с хоста на `localhost:5434` (порт `5433` не используется, чтобы не конфликтовать с локальным PostgreSQL, например от КОМПАС-3D). `appsettings.json` обоих сервисов уже настроены на `5434`.
+> `prime-db` доступен с хоста на `localhost:5434` (порт `5433` не используется, чтобы не конфликтовать с локальным PostgreSQL, например от КОМПАС-3D). `appsettings.json` сервисов `PrimeCdcRouter` и `AggregateEventPublisher` уже настроены на `5434`.
+>
+> Внутри Docker-сети сервисы подключаются по именам сервисов (`prime-db:5432`, `integration-db:1433`, `kafka:9092`) через переменные окружения в `docker-compose.yml`.
+
+## Логи сервисов
+
+```bash
+# Логи всех .NET-сервисов в реальном времени (с префиксом сервиса)
+docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+
+# Последние 100 строк каждого сервиса и далее в реальном времени
+docker compose logs -f --tail 100 prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+
+# Логи только одного сервиса
+docker compose logs -f aggregate-event-publisher
+
+# Логи всех контейнеров, включая инфраструктуру
+docker compose logs -f
+```
+
+Что видно в логах при прохождении CDC-потока:
+
+| Сервис | Сообщения |
+|--------|-----------|
+| `prime-cdc-router` | `Starting WAL reader (pgoutput)...`, `CDC INSERT/UPDATE/DELETE prime.{table} → prime.cdc`, `Published CDC message to prime.cdc: table=..., op=..., partition=[..], offset=...` |
+| `kafka-db-sink-router` | `CDC synced: product=prime entity=... key=... op=...` |
+| `aggregate-event-publisher` | `Published aggregate event: aggregateType=contract, aggregateId=..., eventType=..., partition=[..], offset=...` |
+
+Уровни логирования заданы в `appsettings.json` сервисов: `Default: Information` и `Debug` для `PrimeCdcRouter.WAL.WalReader`, `PrimeCdcRouter.Kafka.KafkaPublisher`, `AggregateEventPublisher.EventPublisher`. Ошибки и предупреждения (`warn:`/`fail:`) видны в тех же логах.
+
+Чтобы наблюдать поток в реальном времени, запустите логи в одном терминале, а данные добавляйте/меняйте в другом.
 
 Добавить/изменить данные в `prime_db` вручную:
 
@@ -378,6 +419,10 @@ docker compose ps
 ```
 
 Все изменения через этот скрипт проходят через CDC так же, как и любые другие. Если PowerShell блокирует запуск локальных `.ps1` (ExecutionPolicy), выполните `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` или запускайте так: `powershell -ExecutionPolicy Bypass -File .\scripts\add-prime-data.ps1`.
+
+## Локальный запуск без Docker (из VS Code)
+
+Сервисы можно запускать и на хосте через `dotnet run` (используют `appsettings.json` с `localhost:5434`, `localhost:9094`, `localhost:1433`). При этом контейнеры с теми же сервисами из `docker compose` должны быть остановлены (`docker compose stop prime-cdc-router kafka-db-sink-router aggregate-event-publisher`), иначе два экземпляра будут конкурировать за consumer group Kafka.
 
 Запуск каждого сервиса в отдельном терминале:
 

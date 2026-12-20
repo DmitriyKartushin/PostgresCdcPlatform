@@ -23,12 +23,19 @@ PostgreSQL (prime_db)
 ### 1. Запуск сервисов
 
 ```bash
-# Запустить инфраструктуру (PostgreSQL, MSSQL, Kafka, Kafka UI и init-сервисы)
+# Запустить инфраструктуру и .NET-сервисы (PostgreSQL, MSSQL, Kafka, Kafka UI, init-сервисы,
+# PrimeCdcRouter, KafkaDbSinkRouter, AggregateEventPublisher)
 docker compose up -d
 
-# Проверить статус (prime-init, integration-init и kafka-init должны завершиться с кодом 0)
+# Проверить статус (prime-init, integration-init и kafka-init должны завершиться с кодом 0,
+# три .NET-сервиса — быть Up)
 docker compose ps
+
+# Наблюдать логи сервисов в реальном времени
+docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher
 ```
+
+Если образы .NET-сервисов ещё не собраны или код менялся, сначала выполните `.\scripts\build-services.ps1` (публикация на хосте в `artifacts/publish/` + `docker compose build`).
 
 One-shot сервисы `prime-init`, `integration-init` и `kafka-init` создают:
 
@@ -38,9 +45,9 @@ One-shot сервисы `prime-init`, `integration-init` и `kafka-init` соз�
 
 Все init-скрипты идемпотентны и применяются на каждом `docker compose up` (в том числе на существующих volumes), поэтому ручной запуск SQL-скриптов не нужен. Демо-данные (`Prime.Family`, `Prime.Extended`, `PAY-SEED-*`) не мешают E2E-тестам: тесты используют собственные `product_code` с префиксом `E2E_` и чистят только их.
 
-Затем запустите .NET-сервисы (`PrimeCdcRouter`, `KafkaDbSinkRouter`, при необходимости `AggregateEventPublisher`).
+.NET-сервисы стартуют автоматически после успешного завершения init-сервисов (`depends_on: condition: service_completed_successfully`). Альтернативно их можно запустить из VS Code через `dotnet run` — тогда контейнеры с сервисами нужно остановить (`docker compose stop prime-cdc-router kafka-db-sink-router aggregate-event-publisher`), а `appsettings.json` используют `localhost:5434`/`localhost:9094`.
 
-Для ручного добавления/изменения данных в `prime_db` используйте [`scripts/add-prime-data.ps1`](../../scripts/add-prime-data.ps1) (договор+счёт+платёж, отдельные операции, `SetStatus`, `Delete`, `List`).
+Для ручного добавления/изменения данных в `prime_db` используйте [`scripts/add-prime-data.ps1`](../../scripts/add-prime-data.ps1) (договор+счёт+платёж, отдельные операции, `SetStatus`, `Delete`, `List`) и наблюдайте изменения в логах `docker compose logs -f`.
 
 ### 2. Запуск E2E тестов (PowerShell)
 
@@ -82,15 +89,15 @@ One-shot сервисы `prime-init`, `integration-init` и `kafka-init` соз�
 ## Требования
 
 - **Docker Desktop** — запущен
-- **.NET SDK** — для сборки и запуска сервисов
+- **.NET SDK** — для сборки сервисов (`scripts/build-services.ps1`) и локального запуска
 
 ## Connection Strings и порты
 
 | Сервис | Host | Port | Database | User |
 |--------|------|------|----------|------|
 | prime-db | localhost | 5434 | prime_db | prime_user |
-| kafka (с хоста / для .NET-сервисов) | localhost | 9094 | - | - |
-| kafka (внутри Docker-сети) | kafka | 9092 | - | - |
+| kafka (с хоста / для локального запуска .NET-сервисов) | localhost | 9094 | - | - |
+| kafka (внутри Docker-сети / для сервисов в compose) | kafka | 9092 | - | - |
 | kafka-ui | localhost | 8080 | - | - |
 | integration-db | localhost | 1433 | integration | sa |
 

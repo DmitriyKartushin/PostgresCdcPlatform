@@ -1,0 +1,21 @@
+# Keep the build context small and reproducible for .NET service images.
+.git
+.gitignore
+.vs
+.idea
+.roo
+.gigacode
+.clinerules
+docs
+plans
+scripts
+tests
+logs
+**/bin
+**/obj
+**/TestResults
+*.md
+*.sln
+*.slnx
+*.user
+*.DotSettings.user

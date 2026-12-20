@@ -190,6 +190,85 @@ services:
     restart: "no"
 
   # ============================================
+  # .NET services (CDC pipeline)
+  # Logs: docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+  # ============================================
+  prime-cdc-router:
+    build:
+      context: .
+      dockerfile: src/Dockerfile
+      args:
+        PROJECT: PrimeCdcRouter
+    container_name: prime-cdc-router
+    depends_on:
+      prime-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      # Внутри compose-сети сервисы обращаются друг к другу по именам сервисов
+      # (prime-db:5432, kafka:9092), а не через localhost:<host-port>.
+      # GSS Encryption Mode=Disable: в runtime-образе нет libgssapi-krb5, иначе Npgsql пишет предупреждение в лог.
+      connectionStrings__postgres: "Host=prime-db;Port=5432;Database=prime_db;Username=cdc_reader;Password=cdc_reader_pass;GSS Encryption Mode=Disable;"
+      kafka__bootstrapServers: "kafka:9092"
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  kafka-db-sink-router:
+    build:
+      context: .
+      dockerfile: src/Dockerfile
+      args:
+        PROJECT: KafkaDbSinkRouter
+    container_name: kafka-db-sink-router
+    depends_on:
+      integration-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      ConnectionString: "Server=integration-db;Database=integration;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False"
+      Kafka__bootstrapServers: "kafka:9092"
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  aggregate-event-publisher:
+    build:
+      context: .
+      dockerfile: src/Dockerfile
+      args:
+        PROJECT: AggregateEventPublisher
+    container_name: aggregate-event-publisher
+    depends_on:
+      prime-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      AggregateEventPublisher__ConnectionString: "Host=prime-db;Port=5432;Database=prime_db;Username=prime_user;Password=prime_pass;GSS Encryption Mode=Disable"
+      AggregateEventPublisher__Kafka__BootstrapServers: "kafka:9092"
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # ============================================
   # Kafka UI
   # ============================================
   kafka-ui:
