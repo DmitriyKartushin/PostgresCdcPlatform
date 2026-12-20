@@ -1,5 +1,6 @@
 -- Init script for Prime domain
 -- Simplified schema: contracts → accounts → payments
+-- Idempotent: can be applied repeatedly (on every `docker compose up` via prime-init).
 
 CREATE SCHEMA IF NOT EXISTS prime;
 
@@ -7,7 +8,7 @@ CREATE SCHEMA IF NOT EXISTS prime;
 -- Contracts
 -- ============================================
 
-CREATE TABLE prime.contracts (
+CREATE TABLE IF NOT EXISTS prime.contracts (
     contract_id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     product_code VARCHAR(50) NOT NULL,
     participant_id BIGINT NOT NULL,
@@ -20,7 +21,7 @@ CREATE TABLE prime.contracts (
 -- Accounts
 -- ============================================
 
-CREATE TABLE prime.accounts (
+CREATE TABLE IF NOT EXISTS prime.accounts (
     account_id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     contract_id BIGINT NOT NULL REFERENCES prime.contracts(contract_id),
     account_type VARCHAR(50) NOT NULL,
@@ -28,13 +29,13 @@ CREATE TABLE prime.accounts (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_accounts_contract_id ON prime.accounts(contract_id);
+CREATE INDEX IF NOT EXISTS idx_accounts_contract_id ON prime.accounts(contract_id);
 
 -- ============================================
 -- Payments
 -- ============================================
 
-CREATE TABLE prime.payments (
+CREATE TABLE IF NOT EXISTS prime.payments (
     payment_id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     account_id BIGINT NOT NULL REFERENCES prime.accounts(account_id),
     external_ref VARCHAR(255),
@@ -42,16 +43,19 @@ CREATE TABLE prime.payments (
     received_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_payments_account_id ON prime.payments(account_id);
+CREATE INDEX IF NOT EXISTS idx_payments_account_id ON prime.payments(account_id);
 
 -- ============================================
 -- CDC Publication
 -- ============================================
 
-CREATE PUBLICATION prime_pub FOR TABLE
-    prime.contracts,
-    prime.accounts,
-    prime.payments;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'prime_pub') THEN
+        EXECUTE 'CREATE PUBLICATION prime_pub FOR TABLE prime.contracts, prime.accounts, prime.payments';
+    END IF;
+END
+$$;
 
 -- ============================================
 -- CDC Replication Slot (pgoutput)

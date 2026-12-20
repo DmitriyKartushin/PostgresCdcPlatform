@@ -1,3 +1,3 @@
--- Prime DB использует стандартный образ PostgreSQL 16.
--- Logical replication (pgoutput) встроен в PostgreSQL, дополнительные плагины не требуются.
+# Prime DB использует стандартный образ PostgreSQL 16.
+# Logical replication (pgoutput) встроен в PostgreSQL, дополнительные плагины не требуются.
 FROM postgres:16

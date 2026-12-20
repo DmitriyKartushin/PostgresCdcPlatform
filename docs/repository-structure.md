@@ -112,14 +112,15 @@ PostgresCdcPlatform/
 │       └── IntegrationTests.csproj
 │
 ├── db/                                # Docker-скрипты инициализации БД
-│   ├── dockerfile.postgres
-│   ├── dockerfile.mssql
+│   ├── Dockerfile.postgres
+│   ├── Dockerfile.mssql
 │   └── init/
 │       ├── prime/
 │       │   ├── 00-user.sql
 │       │   ├── 01-init.sql
 │       │   ├── 02-cdc-user.sql
-│       │   └── 03-processed-messages.sql
+│       │   ├── 03-processed-messages.sql
+│       │   └── 04-seed.sql            # Демо-данные (вставляются, только если prime.contracts пуста)
 │       ├── integration/
 │       │   ├── 01-init.sql
 │       │   └── 02-processed-messages.sql
@@ -127,5 +128,6 @@ PostgresCdcPlatform/
 │           └── setup-logical-replication.sql
 │
 └── scripts/                           # Вспомогательные скрипты
+    ├── add-prime-data.ps1             # Ручное добавление/изменение/просмотр данных в prime_db
     ├── check-prime-db.sh
     └── e2e-test.ps1

@@ -198,3 +198,29 @@ LIMIT 20;
 ```bash
 bash scripts/check-prime-db.sh
 ```
+
+## Инициализация и демо-данные
+
+Инициализация `prime_db` выполняется автоматически one-shot сервисом `prime-init` на каждом `docker compose up` (скрипты `db/init/prime/*.sql` применяются по порядку и идемпотентны). Демо-данные (`04-seed.sql`) вставляются только если таблица `prime.contracts` пуста.
+
+Повторно применить только инициализацию:
+```bash
+docker compose up -d prime-init
+docker logs prime-init
+```
+
+## Добавление данных вручную
+
+```powershell
+# Договор + счёт + платёж (параметры по умолчанию)
+.\scripts\add-prime-data.ps1
+
+# Свои значения
+.\scripts\add-prime-data.ps1 -ProductCode Prime.Family -ParticipantId 2001 -Amount 750.00
+```
+
+Отдельные операции (`Contract`, `Account`, `Payment`, `SetStatus`, `Delete`, `List`) — см. шапку [`scripts/add-prime-data.ps1`](../../scripts/add-prime-data.ps1), например:
+```powershell
+.\scripts\add-prime-data.ps1 -Action List
+```
+

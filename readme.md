@@ -70,6 +70,10 @@ PostgreSQL (Prime)  ──► PrimeCdcRouter  ──► prime.cdc ──┬─�
 - `prime.accounts` — счета
 - `prime.payments` — платежи
 
+Таблицы, publication `prime_pub`, replication slot `prime_slot` и пользователи создаются автоматически и идемпотентно one-shot сервисом `prime-init` на каждом `docker compose up`. Демо-данные (`db/init/prime/04-seed.sql`) добавляются только если таблица `prime.contracts` пуста:
+
+- 2 договора (`Prime.Family`, `Prime.Extended`), 2 счёта (`settlement`), 3 платежа (`PAY-SEED-001`..`003`)
+
 Поддерживает продуктовые линии:
 - Prime.Family
 - Prime.Extended
@@ -344,12 +348,34 @@ Integration Database — MSSQL база данных, которая храни�
 Перед запуском сервисов убедитесь, что все Docker-контейнеры запущены:
 
 ```bash
-# Запустить инфраструктуру (PostgreSQL, Kafka, MSSQL, Kafka UI)
+# Запустить инфраструктуру (PostgreSQL, Kafka, MSSQL, Kafka UI и one-shot init-сервисы)
 docker compose up -d
 
-# Проверить статус
+# Проверить статус (prime-init, integration-init и kafka-init должны завершиться с кодом 0)
 docker compose ps
 ```
+
+После `docker compose up -d` база `prime_db` уже содержит схему и демо-данные — ручной запуск SQL-скриптов не требуется. `prime-init` идемпотентен и применяет `00-user.sql`, `01-init.sql`, `02-cdc-user.sql`, `03-processed-messages.sql`, `04-seed.sql` на каждом запуске (в том числе на существующих volumes).
+
+Добавить/изменить данные в `prime_db` вручную:
+
+```powershell
+# Договор + счёт + платёж одной командой (параметры по умолчанию)
+.\scripts\add-prime-data.ps1
+
+# Свои значения
+.\scripts\add-prime-data.ps1 -ProductCode Prime.Family -ParticipantId 2001 -Amount 750.00
+
+# Отдельные операции и просмотр
+.\scripts\add-prime-data.ps1 -Action Contract -ProductCode Prime.Partners -ParticipantId 2002
+.\scripts\add-prime-data.ps1 -Action Account -ContractId <id>
+.\scripts\add-prime-data.ps1 -Action Payment -AccountId <id> -Amount 100.00 -ExternalRef MANUAL-001
+.\scripts\add-prime-data.ps1 -Action SetStatus -ContractId <id> -Status active
+.\scripts\add-prime-data.ps1 -Action Delete -ContractId <id>
+.\scripts\add-prime-data.ps1 -Action List
+```
+
+Все изменения через этот скрипт проходят через CDC так же, как и любые другие. Если PowerShell блокирует запуск локальных `.ps1` (ExecutionPolicy), выполните `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` или запускайте так: `powershell -ExecutionPolicy Bypass -File .\scripts\add-prime-data.ps1`.
 
 Запуск каждого сервиса в отдельном терминале:
 

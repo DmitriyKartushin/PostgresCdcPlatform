@@ -26,16 +26,21 @@ PostgreSQL (prime_db)
 # Запустить инфраструктуру (PostgreSQL, MSSQL, Kafka, Kafka UI и init-сервисы)
 docker compose up -d
 
-# Проверить статус (integration-init и kafka-init должны завершиться с кодом 0)
+# Проверить статус (prime-init, integration-init и kafka-init должны завершиться с кодом 0)
 docker compose ps
 ```
 
-One-shot сервисы `integration-init` и `kafka-init` создают:
+One-shot сервисы `prime-init`, `integration-init` и `kafka-init` создают:
 
+- prime-db: схему `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`, publication `prime_pub`, slot `prime_slot`, таблицу `cdc.processed_messages`, пользователей `prime_user`/`cdc_reader`; демо-данные (`04-seed.sql` — 2 договора, 2 счёта, 3 платежа) добавляются, только если `prime.contracts` пуста
 - БД `integration`, схемы `prime` и `cdc`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments` и `cdc.processed_messages`
 - топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq`
 
+Все init-скрипты идемпотентны и применяются на каждом `docker compose up` (в том числе на существующих volumes), поэтому ручной запуск SQL-скриптов не нужен. Демо-данные (`Prime.Family`, `Prime.Extended`, `PAY-SEED-*`) не мешают E2E-тестам: тесты используют собственные `product_code` с префиксом `E2E_` и чистят только их.
+
 Затем запустите .NET-сервисы (`PrimeCdcRouter`, `KafkaDbSinkRouter`, при необходимости `AggregateEventPublisher`).
+
+Для ручного добавления/изменения данных в `prime_db` используйте [`scripts/add-prime-data.ps1`](../../scripts/add-prime-data.ps1) (договор+счёт+платёж, отдельные операции, `SetStatus`, `Delete`, `List`).
 
 ### 2. Запуск E2E тестов (PowerShell)
 

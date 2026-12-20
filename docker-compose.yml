@@ -34,6 +34,30 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # One-shot init for Prime DB. Idempotent: runs on every `docker compose up`
+  # (so existing volumes also get new tables, users, publication, slot, seed).
+  # All scripts are idempotent and can be applied repeatedly.
+  prime-init:
+    image: postgres:16
+    container_name: prime-init
+    depends_on:
+      prime-db:
+        condition: service_healthy
+    volumes:
+      - ./db/init/prime:/scripts:ro
+    networks:
+      - cdc-network
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        for script in 00-user.sql 01-init.sql 02-cdc-user.sql 03-processed-messages.sql 04-seed.sql; do
+          echo "Applying $$script..."
+          psql -h prime-db -U postgres -d prime_db -v ON_ERROR_STOP=1 -f "/scripts/$$script"
+        done
+        echo 'Prime init completed successfully'
+    restart: "no"
+
   # ============================================
   # MSSQL — Integration DB (sink for CDC)
   # ============================================
