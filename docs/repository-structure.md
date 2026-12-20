@@ -50,17 +50,20 @@ PostgresCdcPlatform/
 │   │   │   └── AppSettings.cs
 │   │   └── Properties/
 │   │
-│   ├── KafkaDbSinkRouter/           # Kafka → MSSQL (sink)
+│   ├── KafkaDbSinkRouter/           # Kafka → MSSQL/PostgreSQL (sink)
 │   │   ├── KafkaDbSinkRouter.csproj
 │   │   ├── appsettings.json
-│   │   ├── Program.cs
+│   │   ├── Program.cs               # Выбор провайдера по Provider (Mssql/Postgres)
 │   │   ├── CdcConsumerService.cs    # Consumer Kafka + dedup/DLQ
 │   │   ├── Config/
 │   │   │   └── AppSettings.cs
 │   │   ├── Repositories/
 │   │   │   ├── IIntegrationRepository.cs
-│   │   │   ├── IntegrationRepository.cs
-│   │   │   └── DeduplicationStore.cs
+│   │   │   ├── CdcFieldConverter.cs             # Общая валидация идентификаторов и конвертация значений
+│   │   │   ├── IntegrationRepository.cs         # MSSQL (Dapper)
+│   │   │   ├── DeduplicationStore.cs            # MSSQL cdc.processed_messages
+│   │   │   ├── PostgresIntegrationRepository.cs # PostgreSQL (Npgsql, ON CONFLICT DO NOTHING)
+│   │   │   └── PostgresDeduplicationStore.cs    # PostgreSQL cdc.processed_messages
 │   │   ├── Writers/
 │   │   │   └── IntegrationWriter.cs
 │   │   └── Properties/
@@ -104,8 +107,9 @@ PostgresCdcPlatform/
 │   │   ├── EventPublisherTests.cs
 │   │   ├── RelationsLookupTests.cs
 │   │   └── TestLogger.cs
-│   ├── KafkaDbSinkRouter.Tests/       # 97 unit тестов
+│   ├── KafkaDbSinkRouter.Tests/       # 120 unit тестов
 │   │   ├── IntegrationRepositoryTests.cs
+│   │   ├── PostgresIntegrationRepositoryTests.cs
 │   │   ├── IntegrationWriterTests.cs
 │   │   ├── PgTypeMappingTests.cs
 │   │   └── TestLogger.cs
@@ -124,6 +128,9 @@ PostgresCdcPlatform/
 │       │   ├── 03-processed-messages.sql
 │       │   └── 04-seed.sql            # Демо-данные (вставляются, только если prime.contracts пуста)
 │       ├── integration/
+│       │   ├── 01-init.sql
+│       │   └── 02-processed-messages.sql
+│       ├── integration-postgres/      # Альтернативный Postgres-sink (Provider=Postgres)
 │       │   ├── 01-init.sql
 │       │   └── 02-processed-messages.sql
 │       └── test-cdc/

@@ -120,6 +120,57 @@ services:
     restart: "no"
 
   # ============================================
+  # PostgreSQL — альтернативная Integration DB (KafkaDbSinkRouter Provider=Postgres)
+  # По умолчанию sink пишет в MSSQL (integration-db); этот сервис нужен для
+  # проверки/демонстрации Postgres-провайдера.
+  # ============================================
+  integration-postgres:
+    image: postgres:16
+    container_name: integration-postgres
+    environment:
+      POSTGRES_DB: integration_db
+      POSTGRES_USER: integration_user
+      POSTGRES_PASSWORD: integration_pass
+    volumes:
+      - integration-postgres-data:/var/lib/postgresql/data
+    ports:
+      # 5435, чтобы не конфликтовать с prime-db (5434) и локальным PostgreSQL (5433).
+      - "5435:5432"
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U integration_user -d integration_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # One-shot init for Integration Postgres. Idempotent: runs on every `docker compose up`.
+  integration-postgres-init:
+    image: postgres:16
+    container_name: integration-postgres-init
+    depends_on:
+      integration-postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: "integration_pass"
+    volumes:
+      - ./db/init/integration-postgres:/scripts:ro
+    networks:
+      - cdc-network
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        for script in 01-init.sql 02-processed-messages.sql; do
+          echo "Applying $$script..."
+          psql -h integration-postgres -U integration_user -d integration_db -v ON_ERROR_STOP=1 -f "/scripts/$$script"
+        done
+        echo 'Integration Postgres init completed successfully'
+    restart: "no"
+
+  # ============================================
   # Kafka (KRaft mode, без ZooKeeper)
   # Брокер работает в KRaft-режиме (broker + controller в одном процессе),
   # метаданные хранит сам Kafka в volume kafka-data.
@@ -221,6 +272,10 @@ services:
       kafka-init:
         condition: service_completed_successfully
     environment:
+      # Чтобы писать в integration-postgres, замените на:
+      #   Provider: "Postgres"
+      #   ConnectionString: "Host=integration-postgres;Port=5432;Database=integration_db;Username=integration_user;Password=integration_pass;GSS Encryption Mode=Disable"
+      Provider: "Mssql"
       ConnectionString: "Server=integration-db;Database=integration;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False"
       Kafka__bootstrapServers: "kafka:9092"
     networks:
@@ -277,6 +332,7 @@ services:
 volumes:
   prime-data:
   integration-data:
+  integration-postgres-data:
   kafka-data:
 
 networks:

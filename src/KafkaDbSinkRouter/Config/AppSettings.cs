@@ -6,7 +6,12 @@ namespace KafkaDbSinkRouter.Config;
 public class AppSettings
 {
     /// <summary>
-    /// Строка подключения к IntegrationDB (MSSQL).
+    /// Провайдер целевой базы данных: "Mssql" (по умолчанию) или "Postgres".
+    /// </summary>
+    public string Provider { get; set; } = "Mssql";
+
+    /// <summary>
+    /// Строка подключения к IntegrationDB (MSSQL или PostgreSQL в зависимости от Provider).
     /// </summary>
     public string ConnectionString { get; set; } = string.Empty;
 

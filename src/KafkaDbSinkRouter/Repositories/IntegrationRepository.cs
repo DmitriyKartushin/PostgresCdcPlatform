@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using Shared;
@@ -13,10 +10,6 @@ namespace KafkaDbSinkRouter.Repositories;
 /// </summary>
 public class IntegrationRepository : IIntegrationRepository
 {
-    private static readonly Regex IdentifierRegex = new(
-        "^[A-Za-z_][A-Za-z0-9_]*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     private readonly string _connectionString;
     private readonly ILogger<IntegrationRepository> _logger;
 
@@ -49,15 +42,15 @@ public class IntegrationRepository : IIntegrationRepository
         Dictionary<string, CdcField> key,
         CancellationToken ct = default)
     {
-        ValidateTable(schema, tableName);
+        CdcFieldConverter.ValidateTable(schema, tableName);
         ArgumentNullException.ThrowIfNull(data);
-        ValidateKey(key);
+        CdcFieldConverter.ValidateKey(key);
 
         if (data.Count == 0)
             return;
 
-        var convertedData = ConvertValues(schema, tableName, data);
-        var convertedKey = ConvertKeyValues(schema, tableName, key);
+        var convertedData = CdcFieldConverter.ConvertValues(schema, tableName, data, _logger);
+        var convertedKey = CdcFieldConverter.ConvertKeyValues(key);
 
         await using var conn = new SqlConnection(_connectionString);
         await conn.OpenAsync(ct);
@@ -82,18 +75,18 @@ public class IntegrationRepository : IIntegrationRepository
         Dictionary<string, CdcField> key,
         CancellationToken ct = default)
     {
-        ValidateTable(schema, tableName);
+        CdcFieldConverter.ValidateTable(schema, tableName);
         ArgumentNullException.ThrowIfNull(data);
-        ValidateKey(key);
+        CdcFieldConverter.ValidateKey(key);
 
         if (data.Count == 0)
             return;
 
-        var convertedData = ConvertValues(schema, tableName, data);
-        var convertedKey = ConvertKeyValues(schema, tableName, key);
+        var convertedData = CdcFieldConverter.ConvertValues(schema, tableName, data, _logger);
+        var convertedKey = CdcFieldConverter.ConvertKeyValues(key);
 
         var sql = BuildUpdateSql(schema, tableName, convertedData.Keys.ToList(), convertedKey.Keys.ToList());
-        var parameters = BuildParameters(convertedData, convertedKey);
+        var parameters = CdcFieldConverter.BuildParameters(convertedData, convertedKey);
 
         await using var conn = new SqlConnection(_connectionString);
         await conn.OpenAsync(ct);
@@ -140,12 +133,12 @@ public class IntegrationRepository : IIntegrationRepository
         Dictionary<string, CdcField> key,
         CancellationToken ct = default)
     {
-        ValidateTable(schema, tableName);
-        ValidateKey(key);
+        CdcFieldConverter.ValidateTable(schema, tableName);
+        CdcFieldConverter.ValidateKey(key);
 
-        var convertedKey = ConvertKeyValues(schema, tableName, key);
+        var convertedKey = CdcFieldConverter.ConvertKeyValues(key);
         var sql = BuildDeleteSql(schema, tableName, convertedKey.Keys.ToList());
-        var parameters = BuildParameters(new Dictionary<string, object?>(), convertedKey);
+        var parameters = CdcFieldConverter.BuildParameters(new Dictionary<string, object?>(), convertedKey);
 
         await using var conn = new SqlConnection(_connectionString);
         await conn.OpenAsync(ct);
@@ -165,7 +158,7 @@ public class IntegrationRepository : IIntegrationRepository
         CancellationToken ct)
     {
         var sql = BuildInsertSql(schema, tableName, convertedData.Keys.ToList(), convertedKey.Keys.ToList());
-        var parameters = BuildParameters(convertedData, convertedKey);
+        var parameters = CdcFieldConverter.BuildParameters(convertedData, convertedKey);
 
         var affected = await conn.ExecuteAsync(new CommandDefinition(sql, parameters, cancellationToken: ct));
         if (affected > 0)
@@ -188,9 +181,9 @@ public class IntegrationRepository : IIntegrationRepository
         IReadOnlyList<string> columns,
         IReadOnlyList<string> keyColumns)
     {
-        ValidateTable(schema, tableName);
-        ValidateColumns(columns, nameof(columns));
-        ValidateColumns(keyColumns, nameof(keyColumns));
+        CdcFieldConverter.ValidateTable(schema, tableName);
+        CdcFieldConverter.ValidateColumns(columns, nameof(columns));
+        CdcFieldConverter.ValidateColumns(keyColumns, nameof(keyColumns));
 
         var fullTableName = $"[{schema}].[{tableName}]";
         var columnList = string.Join(", ", columns.Select(c => $"[{c}]"));
@@ -213,9 +206,9 @@ public class IntegrationRepository : IIntegrationRepository
         IReadOnlyList<string> columns,
         IReadOnlyList<string> keyColumns)
     {
-        ValidateTable(schema, tableName);
-        ValidateColumns(columns, nameof(columns));
-        ValidateColumns(keyColumns, nameof(keyColumns));
+        CdcFieldConverter.ValidateTable(schema, tableName);
+        CdcFieldConverter.ValidateColumns(columns, nameof(columns));
+        CdcFieldConverter.ValidateColumns(keyColumns, nameof(keyColumns));
 
         var fullTableName = $"[{schema}].[{tableName}]";
         var setClause = string.Join(", ", columns.Select(c => $"[{c}] = @{c}"));
@@ -229,8 +222,8 @@ public class IntegrationRepository : IIntegrationRepository
         string tableName,
         IReadOnlyList<string> keyColumns)
     {
-        ValidateTable(schema, tableName);
-        ValidateColumns(keyColumns, nameof(keyColumns));
+        CdcFieldConverter.ValidateTable(schema, tableName);
+        CdcFieldConverter.ValidateColumns(keyColumns, nameof(keyColumns));
 
         var fullTableName = $"[{schema}].[{tableName}]";
         var keyCondition = string.Join(" AND ", keyColumns.Select(k => $"[{k}] = @{k}"));
@@ -238,259 +231,20 @@ public class IntegrationRepository : IIntegrationRepository
         return $"DELETE FROM {fullTableName} WHERE {keyCondition}";
     }
 
-    private static DynamicParameters BuildParameters(
-        Dictionary<string, object?> convertedData,
-        Dictionary<string, object?> convertedKey)
-    {
-        var parameters = new DynamicParameters();
-        var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var kvp in convertedData)
-        {
-            parameters.Add(kvp.Key, kvp.Value ?? DBNull.Value);
-            added.Add(kvp.Key);
-        }
-
-        foreach (var kvp in convertedKey)
-        {
-            if (added.Add(kvp.Key))
-                parameters.Add(kvp.Key, kvp.Value ?? DBNull.Value);
-        }
-
-        return parameters;
-    }
-
-    private Dictionary<string, object?> ConvertValues(
-        string schema,
-        string table,
-        Dictionary<string, CdcField> source)
-    {
-        var result = new Dictionary<string, object?>(source.Count);
-        foreach (var kvp in source)
-        {
-            ValidateIdentifier(kvp.Key, nameof(source));
-
-            try
-            {
-                var field = kvp.Value;
-                if (field == null)
-                {
-                    result[kvp.Key] = null;
-                    continue;
-                }
-
-                var converted = ConvertFieldValue(field.Value, field.Type);
-
-                if (field.Value is string
-                    && converted is string
-                    && field.Type != null
-                    && PostgresTimestampParser.IsDateTimeType(field.Type))
-                {
-                    _logger.LogWarning(
-                        "Column {Schema}.{Table}.{Column} is datetime type (pg_type={PgType}) but value could not be parsed. Passing as string.",
-                        schema, table, kvp.Key, field.Type);
-                }
-
-                result[kvp.Key] = converted;
-            }
-            catch (Exception ex) when (ex is FormatException or OverflowException)
-            {
-                _logger.LogWarning(ex, "Failed to convert value for key={Key}, setting to null", kvp.Key);
-                result[kvp.Key] = null;
-            }
-        }
-        return result;
-    }
-
-    private static Dictionary<string, object?> ConvertKeyValues(
-        string schema,
-        string table,
-        Dictionary<string, CdcField> source)
-    {
-        var result = new Dictionary<string, object?>(source.Count);
-        foreach (var kvp in source)
-        {
-            ValidateIdentifier(kvp.Key, nameof(source));
-
-            var rawValue = kvp.Value?.Value
-                ?? throw new InvalidOperationException($"Key value cannot be null for key: {kvp.Key}");
-
-            result[kvp.Key] = ConvertFieldValue(rawValue, kvp.Value?.Type);
-        }
-        return result;
-    }
-
     /// <summary>
-    /// Конвертирует значение колонки из текстового представления pgoutput в нативный .NET-тип,
-    /// подходящий для параметра SqlClient (boolean, bytea, числа, timestamp).
-    /// Если тип неизвестен или значение не удалось распарсить — возвращает исходное значение.
+    /// Конвертирует значение колонки из текстового представления pgoutput в нативный .NET-тип.
+    /// Делегирует в <see cref="CdcFieldConverter.ConvertFieldValue"/>.
     /// </summary>
     internal static object? ConvertFieldValue(object? value, string? pgType)
-    {
-        if (value is null or DBNull)
-            return null;
-
-        if (value is JsonElement jsonElement)
-            value = ExtractJsonValue(jsonElement);
-
-        if (value is not string strValue)
-            return value;
-
-        if (string.IsNullOrEmpty(pgType))
-            return strValue;
-
-        if (PostgresTimestampParser.IsDateTimeType(pgType))
-        {
-            return PostgresTimestampParser.TryParse(strValue, out var parsed)
-                ? parsed
-                : strValue;
-        }
-
-        switch (pgType.ToLowerInvariant())
-        {
-            case "boolean":
-                return TryParseBoolean(strValue, out var boolValue) ? boolValue : strValue;
-
-            case "bytea":
-                return TryParseBytea(strValue, out var bytes) ? bytes : strValue;
-
-            case "bigint":
-                return long.TryParse(strValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue)
-                    ? longValue
-                    : strValue;
-
-            case "integer":
-                return int.TryParse(strValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue)
-                    ? intValue
-                    : strValue;
-
-            case "smallint":
-                return short.TryParse(strValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var shortValue)
-                    ? shortValue
-                    : strValue;
-
-            case "numeric":
-                return decimal.TryParse(strValue, NumberStyles.Number, CultureInfo.InvariantCulture, out var decimalValue)
-                    ? decimalValue
-                    : strValue;
-
-            case "real":
-                return float.TryParse(strValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var floatValue)
-                    ? floatValue
-                    : strValue;
-
-            case "double precision":
-                return double.TryParse(strValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue)
-                    ? doubleValue
-                    : strValue;
-
-            default:
-                return strValue;
-        }
-    }
-
-    private static bool TryParseBoolean(string value, out bool result)
-    {
-        switch (value.Trim().ToLowerInvariant())
-        {
-            case "t":
-            case "true":
-            case "1":
-            case "y":
-            case "yes":
-                result = true;
-                return true;
-            case "f":
-            case "false":
-            case "0":
-            case "n":
-            case "no":
-                result = false;
-                return true;
-            default:
-                result = false;
-                return false;
-        }
-    }
-
-    private static bool TryParseBytea(string value, out byte[] result)
-    {
-        result = Array.Empty<byte>();
-        if (!value.StartsWith("\\x", StringComparison.Ordinal) || value.Length % 2 != 0)
-            return false;
-
-        try
-        {
-            result = Convert.FromHexString(value.AsSpan(2));
-            return true;
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-    }
-
-    private static object? ExtractJsonValue(JsonElement element)
-    {
-        return element.ValueKind switch
-        {
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.TryGetInt64(out var l) ? l : (object)element.GetDouble(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null => null,
-            _ => element.GetRawText()
-        };
-    }
-
-    private static void ValidateTable(string schema, string tableName)
-    {
-        ValidateIdentifier(schema, nameof(schema));
-        ValidateIdentifier(tableName, nameof(tableName));
-    }
-
-    private static void ValidateKeys(Dictionary<string, CdcField> key, string paramName)
-    {
-        if (key == null || key.Count == 0)
-            throw new ArgumentException("Key must contain at least one column", paramName);
-
-        foreach (var column in key.Keys)
-        {
-            ValidateIdentifier(column, paramName);
-        }
-    }
-
-    private static void ValidateKey(Dictionary<string, CdcField> key)
-    {
-        ValidateKeys(key, nameof(key));
-    }
-
-    private static void ValidateColumns(IReadOnlyList<string> columns, string paramName)
-    {
-        if (columns.Count == 0)
-            throw new ArgumentException("At least one column is required", paramName);
-
-        foreach (var column in columns)
-        {
-            ValidateIdentifier(column, paramName);
-        }
-    }
+        => CdcFieldConverter.ConvertFieldValue(value, pgType);
 
     /// <summary>
     /// Проверяет, что идентификатор SQL (схема, таблица, колонка) имеет допустимый формат.
+    /// Делегирует в <see cref="CdcFieldConverter.ValidateIdentifier"/>.
     /// </summary>
     /// <param name="identifier">Проверяемый идентификатор.</param>
     /// <param name="paramName">Имя параметра для сообщения об ошибке.</param>
     /// <exception cref="ArgumentException">Идентификатор пустой или содержит недопустимые символы.</exception>
     internal static void ValidateIdentifier(string identifier, string paramName)
-    {
-        if (string.IsNullOrWhiteSpace(identifier)
-            || identifier.Length > 128
-            || !IdentifierRegex.IsMatch(identifier))
-        {
-            throw new ArgumentException(
-                $"Invalid SQL identifier: '{identifier}'",
-                paramName);
-        }
-    }
+        => CdcFieldConverter.ValidateIdentifier(identifier, paramName);
 }

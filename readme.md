@@ -300,29 +300,30 @@ relations:
 
 **KafkaDbSinkRouter** (`appsettings.json`):
 
-- `ConnectionString` (MSSQL), `Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `DlqTopic`).
-- `Program.cs` валидирует настройки; при ошибке — `Environment.ExitCode = 1`.
+- `Provider` (`Mssql` по умолчанию или `Postgres`), `ConnectionString` (MSSQL или PostgreSQL в зависимости от `Provider`), `Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `DlqTopic`).
+- `Program.cs` валидирует настройки (включая `Provider`); при ошибке — `Environment.ExitCode = 1`.
 
 ---
 
 # 12. KafkaDbSinkRouter
 
-KafkaDbSinkRouter — универсальный Sink-сервис для синхронизации CDC-событий в Integration Database (MSSQL).
+KafkaDbSinkRouter — универсальный Sink-сервис для синхронизации CDC-событий в Integration Database. Провайдер целевой БД выбирается настройкой `Provider`: `Mssql` (по умолчанию) или `Postgres`.
 
 **Архитектура:**
 - Один consumer подписан на топик `prime.cdc`
-- Использует `IIntegrationRepository` с Dapper для записи в БД
-- Таблицы создаются по схеме `[product].[entity]` (например: `prime.contracts`, `prime.accounts`, `prime.payments`)
-- Идемпотентность: `INSERT ... SELECT ... WHERE NOT EXISTS`, `UPDATE` с fallback на `INSERT` при 0 затронутых строк, идемпотентный `DELETE`
+- Использует `IIntegrationRepository` для записи в БД: MSSQL-реализация с Dapper (`IntegrationRepository`) или PostgreSQL-реализация на Npgsql (`PostgresIntegrationRepository`)
+- Таблицы создаются по схеме `[product].[entity]` (MSSQL) / `"product"."entity"` (PostgreSQL) — например: `prime.contracts`, `prime.accounts`, `prime.payments`
+- Идемпотентность: `INSERT ... SELECT ... WHERE NOT EXISTS` (MSSQL) / `INSERT ... ON CONFLICT (...) DO NOTHING` (PostgreSQL), `UPDATE` с fallback на `INSERT` при 0 затронутых строк, идемпотентный `DELETE`
 - Идентификаторы (схема, таблица, колонка) валидируются regex `^[A-Za-z_][A-Za-z0-9_]*$` (до 128 символов); значения передаются только через параметры
-- Дедупликация по `(topic, partition, offset)` в MSSQL-таблице `cdc.processed_messages`
+- Дедупликация по `(topic, partition, offset)` в таблице `cdc.processed_messages` (MSSQL: `DeduplicationStore`, PostgreSQL: `PostgresDeduplicationStore`)
 - Ошибки десериализации/обработки → DLQ `prime.cdc.dlq`
 - Ручной коммит offset (`EnableAutoCommit = false`)
 
 **Репозиторий:**
 - [`IIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IIntegrationRepository.cs) — интерфейс
-- [`IntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) — реализация с Dapper
-- [`DeduplicationStore`](src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) — дедупликация в `cdc.processed_messages`
+- [`CdcFieldConverter`](src/KafkaDbSinkRouter/Repositories/CdcFieldConverter.cs) — общая валидация идентификаторов и конвертация pgoutput-значений
+- [`IntegrationRepository`](src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) + [`DeduplicationStore`](src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) — MSSQL-провайдер
+- [`PostgresIntegrationRepository`](src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs) + [`PostgresDeduplicationStore`](src/KafkaDbSinkRouter/Repositories/PostgresDeduplicationStore.cs) — PostgreSQL-провайдер
 
 **Структура IntegrationDB (по схемам):**
 - `prime.contracts`, `prime.accounts`, `prime.payments`
@@ -334,12 +335,14 @@ KafkaDbSinkRouter — универсальный Sink-сервис для син
 
 # 13. Integration Database
 
-Integration Database — MSSQL база данных, которая хранит данные из домена Prime.
+Integration Database хранит данные из домена Prime. Основной вариант — MSSQL (`integration-db`, порт `1433`); для провайдера `Postgres` в `docker-compose.yml` добавлена альтернативная целевая БД `integration-postgres` (PostgreSQL 16, порт `5435`, БД `integration_db`, пользователь `integration_user`).
 
 **Структура:**
 - Таблицы разделены по схемам: `[product].[entity]` (`prime.contracts`, `prime.accounts`, `prime.payments`)
 - Служебная схема `cdc`: `cdc.processed_messages` (дедупликация Kafka-сообщений)
 - Foreign keys и индексы для производительности
+
+MSSQL-схема создаётся `db/init/integration/*` (сервис `integration-init`), PostgreSQL-схема — `db/init/integration-postgres/*` (сервис `integration-postgres-init`).
 
 ---
 
@@ -347,7 +350,7 @@ Integration Database — MSSQL база данных, которая храни�
 
 ## Все сервисы в Docker Compose
 
-Инфраструктура и три .NET-сервиса (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`) запускаются одной командой `docker compose up -d`. One-shot сервисы `prime-init`, `integration-init`, `kafka-init` выполняются первыми и должны завершиться с кодом 0; .NET-сервисы стартуют после них.
+Инфраструктура и три .NET-сервиса (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`) запускаются одной командой `docker compose up -d`. One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-init`, `kafka-init` выполняются первыми и должны завершиться с кодом 0; .NET-сервисы стартуют после них.
 
 Сборка Docker-образов .NET-сервисов (публикует сервисы на хосте в `artifacts/publish/` и собирает образы; нужно после первого клонирования и после изменений кода сервисов):
 
@@ -368,9 +371,27 @@ docker compose ps
 
 После `docker compose up -d` база `prime_db` уже содержит схему и демо-данные — ручной запуск SQL-скриптов не требуется. `prime-init` идемпотентен и применяет `00-user.sql`, `01-init.sql`, `02-cdc-user.sql`, `03-processed-messages.sql`, `04-seed.sql` на каждом запуске (в том числе на существующих volumes).
 
-> `prime-db` доступен с хоста на `localhost:5434` (порт `5433` не используется, чтобы не конфликтовать с локальным PostgreSQL, например от КОМПАС-3D). `appsettings.json` сервисов `PrimeCdcRouter` и `AggregateEventPublisher` уже настроены на `5434`.
+> `prime-db` доступен с хоста на `localhost:5434` (порт `5433` не используется, чтобы не конфликтовать с локальным PostgreSQL, например от КОМПАС-3D). `integration-postgres` (альтернативный Postgres-sink) — на `localhost:5435`. `appsettings.json` сервисов `PrimeCdcRouter` и `AggregateEventPublisher` уже настроены на `5434`.
 >
-> Внутри Docker-сети сервисы подключаются по именам сервисов (`prime-db:5432`, `integration-db:1433`, `kafka:9092`) через переменные окружения в `docker-compose.yml`.
+> Внутри Docker-сети сервисы подключаются по именам сервисов (`prime-db:5432`, `integration-db:1433`, `integration-postgres:5432`, `kafka:9092`) через переменные окружения в `docker-compose.yml`.
+
+### Запись CDC в PostgreSQL (`Provider=Postgres`)
+
+По умолчанию `kafka-db-sink-router` пишет в MSSQL. Чтобы направить его в `integration-postgres`:
+
+```powershell
+# Остановить контейнерный sink и запустить сервис с Postgres-провайдером и своей consumer group
+docker compose stop kafka-db-sink-router
+$env:Provider = "Postgres"
+$env:ConnectionString = "Host=localhost;Port=5435;Database=integration_db;Username=integration_user;Password=integration_pass;GSS Encryption Mode=Disable"
+$env:Kafka__BootstrapServers = "127.0.0.1:9094"
+$env:Kafka__GroupId = "kafka-db-sink-router-pg"
+dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
+```
+
+Либо в `docker-compose.yml` в `environment` сервиса `kafka-db-sink-router` заменить `Provider`/`ConnectionString` на закомментированные значения для `integration-postgres` (и сменить `Kafka__GroupId`, если оба sink работают одновременно). Проверка данных: `docker exec integration-postgres psql -U integration_user -d integration_db -c "SELECT * FROM prime.contracts;"`.
+
+> При старте с `Earliest` и пустой таблицей `cdc.processed_messages` sink воспроизводит всю историю топика; события из разных партиций (`contracts`/`accounts`/`payments` партиционируются по ключу) могут прийти не в порядке FK-зависимостей — такие сообщения уходят в DLQ (`prime.cdc.dlq`) и не блокируют остальные.
 
 ## Логи сервисов
 
@@ -445,15 +466,15 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **193 unit-теста** в 3 проектах и **5 интеграционных тестов**.
+Платформа имеет полное покрытие тестами — **216 unit-тестов** в 3 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (193 теста, все проходят)
+## Unit тесты (216 тестов, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
 | [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 34 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher |
 | [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 62 | Consumer (dedup, DLQ, ручной коммит, `NormalizeAggregateId`), relations lookup (`BuildSql`, конвертация типов), event publishing |
-| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 97 | Integration writer, repository (валидация идентификаторов, SQL, конвертация значений), `PostgresTimestampParser` |
+| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 120 | Integration writer, repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
 
 ## Integration тесты (5 тестов)
 

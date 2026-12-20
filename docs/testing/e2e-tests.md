@@ -37,10 +37,11 @@ docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-pub
 
 Если образы .NET-сервисов ещё не собраны или код менялся, сначала выполните `.\scripts\build-services.ps1` (публикация на хосте в `artifacts/publish/` + `docker compose build`).
 
-One-shot сервисы `prime-init`, `integration-init` и `kafka-init` создают:
+One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-init` и `kafka-init` создают:
 
 - prime-db: схему `prime`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments`, publication `prime_pub`, slot `prime_slot`, таблицу `cdc.processed_messages`, пользователей `prime_user`/`cdc_reader`; демо-данные (`04-seed.sql` — 2 договора, 2 счёта, 3 платежа) добавляются, только если `prime.contracts` пуста
-- БД `integration`, схемы `prime` и `cdc`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments` и `cdc.processed_messages`
+- БД `integration` (MSSQL), схемы `prime` и `cdc`, таблицы `prime.contracts`/`prime.accounts`/`prime.payments` и `cdc.processed_messages`
+- БД `integration_db` (PostgreSQL, `integration-postgres`, порт `5435`) — та же схема `prime` и `cdc.processed_messages` для `Provider=Postgres`
 - топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq`
 
 Все init-скрипты идемпотентны и применяются на каждом `docker compose up` (в том числе на существующих volumes), поэтому ручной запуск SQL-скриптов не нужен. Демо-данные (`Prime.Family`, `Prime.Extended`, `PAY-SEED-*`) не мешают E2E-тестам: тесты используют собственные `product_code` с префиксом `E2E_` и чистят только их.
@@ -104,6 +105,20 @@ One-shot сервисы `prime-init`, `integration-init` и `kafka-init` соз�
 > `PLAINTEXT_HOST` слушает `127.0.0.1:9094` (для сервисов на хосте), `PLAINTEXT` — `kafka:9092` (для контейнеров и `kafka-init`).
 >
 > `prime-db` опубликован на порту `5434` (а не `5433`), чтобы не конфликтовать с локальным PostgreSQL на `5433` (например, от КОМПАС-3D).
+>
+> `integration-postgres` (PostgreSQL-вариант интеграционной БД, `Provider=Postgres`) — `localhost:5435`, БД `integration_db`, пользователь `integration_user` / `integration_pass`.
+
+## Проверка Postgres-провайдера
+
+`scripts/e2e-test.ps1` проверяет запись через MSSQL (`integration-db`). Для Postgres-провайдера (`Provider=Postgres`) направьте sink в `integration-postgres` (см. раздел «Запись CDC в PostgreSQL» в [readme.md](../../readme.md)) и проверяйте данные напрямую:
+
+```bash
+docker exec integration-postgres psql -U integration_user -d integration_db \
+  -c "SELECT contract_id, product_code, status FROM prime.contracts ORDER BY contract_id;" \
+  -c "SELECT count(*) FROM cdc.processed_messages;"
+```
+
+Ожидаемый результат прогона `e2e-test.ps1` при работающем Postgres-sink: INSERT/UPDATE/DELETE договора синхронизируются в `integration-postgres` так же, как в MSSQL (в логах sink — `CDC synced: product=prime entity=contracts key=contract_id=... op=...`); записи серии `E2E_*` в конце удаляются и из PostgreSQL-цели через CDC.
 
 ## Очистка
 

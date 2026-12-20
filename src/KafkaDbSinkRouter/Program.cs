@@ -19,22 +19,45 @@ try
         return;
     }
 
+    var usePostgres = string.Equals(
+        appSettings.Provider.Trim(),
+        "Postgres",
+        StringComparison.OrdinalIgnoreCase);
+
     builder.Services.AddSingleton(appSettings);
 
     // Register services
     builder.Services.AddSingleton(appSettings.Kafka);
 
-    builder.Services.AddSingleton<IIntegrationRepository>(sp =>
+    // Выбор провайдера целевой БД: MSSQL (по умолчанию) или PostgreSQL.
+    if (usePostgres)
     {
-        var logger = sp.GetRequiredService<ILogger<IntegrationRepository>>();
-        return new IntegrationRepository(appSettings.ConnectionString, logger);
-    });
+        builder.Services.AddSingleton<IIntegrationRepository>(sp =>
+        {
+            var logger = sp.GetRequiredService<ILogger<PostgresIntegrationRepository>>();
+            return new PostgresIntegrationRepository(appSettings.ConnectionString, logger);
+        });
 
-    builder.Services.AddSingleton<IDeduplicationStore>(sp =>
+        builder.Services.AddSingleton<IDeduplicationStore>(sp =>
+        {
+            var logger = sp.GetRequiredService<ILogger<PostgresDeduplicationStore>>();
+            return new PostgresDeduplicationStore(appSettings.ConnectionString, logger);
+        });
+    }
+    else
     {
-        var logger = sp.GetRequiredService<ILogger<DeduplicationStore>>();
-        return new DeduplicationStore(appSettings.ConnectionString, logger);
-    });
+        builder.Services.AddSingleton<IIntegrationRepository>(sp =>
+        {
+            var logger = sp.GetRequiredService<ILogger<IntegrationRepository>>();
+            return new IntegrationRepository(appSettings.ConnectionString, logger);
+        });
+
+        builder.Services.AddSingleton<IDeduplicationStore>(sp =>
+        {
+            var logger = sp.GetRequiredService<ILogger<DeduplicationStore>>();
+            return new DeduplicationStore(appSettings.ConnectionString, logger);
+        });
+    }
 
     builder.Services.AddSingleton<IDeadLetterPublisher>(sp =>
     {
@@ -72,6 +95,11 @@ try
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());
 
     var host = builder.Build();
+
+    host.Services.GetRequiredService<ILoggerFactory>()
+        .CreateLogger("KafkaDbSinkRouter.Startup")
+        .LogInformation("Target database provider: {Provider}", appSettings.Provider.Trim());
+
     await host.RunAsync();
 }
 catch (Exception ex)
@@ -82,6 +110,13 @@ catch (Exception ex)
 
 static string? ValidateSettings(AppSettings settings)
 {
+    if (string.IsNullOrWhiteSpace(settings.Provider)
+        || (!string.Equals(settings.Provider.Trim(), "Mssql", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(settings.Provider.Trim(), "Postgres", StringComparison.OrdinalIgnoreCase)))
+    {
+        return $"Provider must be 'Mssql' or 'Postgres' (actual: '{settings.Provider}')";
+    }
+
     if (string.IsNullOrWhiteSpace(settings.ConnectionString))
         return "ConnectionString must not be empty";
 

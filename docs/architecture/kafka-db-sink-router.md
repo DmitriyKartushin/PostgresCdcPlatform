@@ -2,11 +2,16 @@
 
 ## Обзор
 
-KafkaDbSinkRouter — универсальный Sink-сервис, который читает CDC-события из Kafka и записывает их в Integration Database (MSSQL).
+KafkaDbSinkRouter — универсальный Sink-сервис, который читает CDC-события из Kafka и записывает их в Integration Database. Провайдер целевой БД выбирается настройкой `Provider`:
+
+| `Provider` | Целевая БД | Классы |
+|------------|------------|--------|
+| `Mssql` (по умолчанию) | Microsoft SQL Server | [`IntegrationRepository`](../../src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs), [`DeduplicationStore`](../../src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) |
+| `Postgres` | PostgreSQL (Npgsql) | [`PostgresIntegrationRepository`](../../src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs), [`PostgresDeduplicationStore`](../../src/KafkaDbSinkRouter/Repositories/PostgresDeduplicationStore.cs) |
 
 Сервис обеспечивает:
 
-- **идемпотентную запись** (`INSERT ... SELECT ... WHERE NOT EXISTS`, `UPDATE` с fallback на `INSERT`, идемпотентный `DELETE`)
+- **идемпотентную запись** (`INSERT ... WHERE NOT EXISTS` для MSSQL / `INSERT ... ON CONFLICT ... DO NOTHING` для PostgreSQL, `UPDATE` с fallback на `INSERT`, идемпотентный `DELETE`)
 - **дедупликацию** сообщений по `(topic, partition, offset)` в таблице `cdc.processed_messages`
 - **ручной коммит offset** (`EnableAutoCommit = false`) — только после успешной обработки или пропуска дубликата
 - **DLQ** `prime.cdc.dlq` для сообщений, которые не удалось десериализовать или записать
@@ -74,11 +79,11 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 - Схема берётся из `Product`, таблица — из `Entity` (в JSON — `entity`).
 - После успешного применения логируется `CDC synced: product=... entity=... key=... op=...`.
 
-### IntegrationRepository
+### IntegrationRepository (MSSQL, `Provider=Mssql`)
 
 [`IntegrationRepository.cs`](../../src/KafkaDbSinkRouter/Repositories/IntegrationRepository.cs) — доступ к MSSQL через `Microsoft.Data.SqlClient` + Dapper.
 
-**Валидация идентификаторов:** схема, таблица и имена колонок проверяются `ValidateIdentifier`:
+**Валидация идентификаторов** и **конвертация значений** вынесены в общий [`CdcFieldConverter`](../../src/KafkaDbSinkRouter/Repositories/CdcFieldConverter.cs) (см. ниже); `IntegrationRepository.ValidateIdentifier` / `IntegrationRepository.ConvertFieldValue` оставлены как `internal static`-делегаты для обратной совместимости тестов.
 
 - непустые, длина не более 128 символов
 - соответствуют regex `^[A-Za-z_][A-Za-z0-9_]*$`
@@ -107,7 +112,39 @@ DELETE FROM [prime].[payments] WHERE [payment_id] = @payment_id
 
 Методы `BuildInsertSql`, `BuildUpdateSql`, `BuildDeleteSql` — `internal static` и покрыты unit-тестами.
 
-**Конвертация значений:** `ConvertFieldValue(value, pgType)` (`internal static`) приводит строковые значения pgoutput к нативному .NET-типу:
+### PostgresIntegrationRepository (PostgreSQL, `Provider=Postgres`)
+
+[`PostgresIntegrationRepository.cs`](../../src/KafkaDbSinkRouter/Repositories/PostgresIntegrationRepository.cs) — доступ к PostgreSQL через `Npgsql` (`NpgsqlCommand` + `AddWithValue`, `null` передаётся как `DBNull.Value`).
+
+**SQL (параметризованный, идентификаторы в `"..."`):**
+
+```sql
+-- INSERT (идемпотентный; ключ должен совпадать с PRIMARY KEY / UNIQUE-ограничением)
+INSERT INTO "prime"."payments" ("payment_id", "account_id", "amount")
+VALUES (@payment_id, @account_id, @amount)
+ON CONFLICT ("payment_id") DO NOTHING
+
+-- UPDATE
+UPDATE "prime"."payments"
+SET "payment_id" = @payment_id, "account_id" = @account_id, "amount" = @amount
+WHERE "payment_id" = @payment_id
+
+-- DELETE (идемпотентный)
+DELETE FROM "prime"."payments" WHERE "payment_id" = @payment_id
+```
+
+Семантика `INSERT`/`UPDATE`/`DELETE`, fallback `UPDATE → INSERT` и валидация идентификаторов — те же, что у MSSQL-провайдера. Отличие только в диалекте: `ON CONFLICT (...) DO NOTHING` вместо `WHERE NOT EXISTS` (для составного ключа перечисляются все ключевые колонки: `ON CONFLICT ("payment_id", "account_id") DO NOTHING`).
+
+### CdcFieldConverter (общая логика)
+
+[`CdcFieldConverter.cs`](../../src/KafkaDbSinkRouter/Repositories/CdcFieldConverter.cs) — `internal static class`, общая для обоих провайдеров:
+
+- `ValidateIdentifier`, `ValidateTable`, `ValidateColumns`, `ValidateKey` — валидация идентификаторов (`^[A-Za-z_][A-Za-z0-9_]*$`, до 128 символов, ключ непустой);
+- `ConvertFieldValue(value, pgType)` — конвертация строковых значений pgoutput в нативные .NET-типы;
+- `ConvertValues` / `ConvertKeyValues` — конвертация строки и ключа (NULL в ключе недопустим — `InvalidOperationException`);
+- `BuildParameters` — построение `DynamicParameters` для Dapper (MSSQL-провайдер).
+
+**Конвертация значений:** `ConvertFieldValue(value, pgType)` приводит строковые значения pgoutput к нативному .NET-типу:
 
 | `type` (PostgreSQL) | .NET-тип | Примечание |
 |---------------------|----------|------------|
@@ -120,7 +157,7 @@ DELETE FROM [prime].[payments] WHERE [payment_id] = @payment_id
 
 Если тип неизвестен или значение не парсится — возвращается исходная строка. Для `INSERT`/`UPDATE` при `FormatException`/`OverflowException` значение заменяется на `null` с warning-логом. `JsonElement` (после десериализации) разворачивается в нативное значение. `NULL`-значения ключа недопустимы (`InvalidOperationException`).
 
-### DeduplicationStore
+### DeduplicationStore (MSSQL, `Provider=Mssql`)
 
 [`DeduplicationStore.cs`](../../src/KafkaDbSinkRouter/Repositories/DeduplicationStore.cs) реализует [`IDeduplicationStore`](../../src/Shared/IDeduplicationStore.cs) поверх MSSQL-таблицы `cdc.processed_messages`:
 
@@ -139,12 +176,32 @@ CREATE TABLE cdc.processed_messages (
 
 Таблица создаётся миграцией [`db/init/integration/02-processed-messages.sql`](../../db/init/integration/02-processed-messages.sql), которая применяется one-shot сервисом `integration-init` из `docker-compose.yml`.
 
+### PostgresDeduplicationStore (PostgreSQL, `Provider=Postgres`)
+
+[`PostgresDeduplicationStore.cs`](../../src/KafkaDbSinkRouter/Repositories/PostgresDeduplicationStore.cs) реализует тот же интерфейс поверх PostgreSQL-таблицы `cdc.processed_messages`:
+
+```sql
+CREATE TABLE cdc.processed_messages (
+    topic TEXT NOT NULL,
+    partition_id INTEGER NOT NULL,
+    kafka_offset BIGINT NOT NULL,
+    processed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (topic, partition_id, kafka_offset)
+);
+```
+
+- `IsProcessedAsync` — `SELECT EXISTS (...)`
+- `MarkProcessedAsync` — `INSERT ... ON CONFLICT (topic, partition_id, kafka_offset) DO NOTHING`
+
+Схема и таблица создаются идемпотентными скриптами [`db/init/integration-postgres/01-init.sql`](../../db/init/integration-postgres/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration-postgres/02-processed-messages.sql), которые применяются one-shot сервисом `integration-postgres-init` из `docker-compose.yml` к БД `integration_db` (`integration-postgres:5432`, с хоста — `localhost:5435`). Та же схема без IDENTITY, что и в MSSQL: ID приходят из `prime_db` через CDC.
+
 ## Конфигурация
 
 [`appsettings.json`](../../src/KafkaDbSinkRouter/appsettings.json):
 
 ```json
 {
+  "Provider": "Mssql",
   "ConnectionString": "Server=localhost;Database=integration;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False",
   "Kafka": {
     "bootstrapServers": "127.0.0.1:9094",
@@ -155,11 +212,21 @@ CREATE TABLE cdc.processed_messages (
 }
 ```
 
-`Program.cs` валидирует настройки при старте (непустые `ConnectionString`, `Kafka:BootstrapServers`, `Kafka:GroupId`, непустой `Kafka:Topics`, `Kafka:DlqTopic`); при ошибке выводит сообщение в `Console.Error` и устанавливает `Environment.ExitCode = 1`.
+`Provider` — `"Mssql"` (по умолчанию) или `"Postgres"` (регистр не важен, пробелы по краям обрезаются). `Program.cs` валидирует настройки при старте (непустые `ConnectionString`, `Kafka:BootstrapServers`, `Kafka:GroupId`, непустой `Kafka:Topics`, `Kafka:DlqTopic`, допустимый `Provider`); при ошибке выводит сообщение в `Console.Error` (например, `Invalid configuration: Provider must be 'Mssql' or 'Postgres' (actual: '...')`) и устанавливает `Environment.ExitCode = 1`. После старта в лог пишется `Target database provider: ...`.
+
+Переключение на PostgreSQL без правки файлов (переменные окружения):
+
+```powershell
+$env:Provider = "Postgres"
+$env:ConnectionString = "Host=localhost;Port=5435;Database=integration_db;Username=integration_user;Password=integration_pass;GSS Encryption Mode=Disable"
+dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
+```
+
+В Docker Compose `kafka-db-sink-router` по умолчанию пишет в MSSQL (`integration-db`); в `docker-compose.yml` (секция `environment`) указан закомментированный вариант `Provider: "Postgres"` + строка подключения к `integration-postgres`.
 
 ## Структура IntegrationDB
 
-Таблицы создаются миграциями [`db/init/integration/01-init.sql`](../../db/init/integration/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration/02-processed-messages.sql):
+MSSQL-таблицы создаются миграциями [`db/init/integration/01-init.sql`](../../db/init/integration/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration/02-processed-messages.sql), PostgreSQL-таблицы — [`db/init/integration-postgres/01-init.sql`](../../db/init/integration-postgres/01-init.sql) и [`02-processed-messages.sql`](../../db/init/integration-postgres/02-processed-messages.sql):
 
 | Таблица | Описание | Ключевые колонки |
 |---------|----------|------------------|
@@ -168,12 +235,12 @@ CREATE TABLE cdc.processed_messages (
 | `prime.payments` | Платежи | `payment_id` |
 | `cdc.processed_messages` | Дедупликация Kafka-сообщений | `(topic, partition_id, kafka_offset)` |
 
-Все первичные ключи в MSSQL — `BIGINT NOT NULL` без `IDENTITY`: источник истины — PostgreSQL, ID приходят через CDC.
+Все первичные ключи — без `IDENTITY`/автогенерации: источник истины — PostgreSQL (`prime_db`), ID приходят через CDC.
 
 ### Именование таблиц
 
 Каждое CDC-событие содержит `product` (домен) и `entity` (имя сущности).
-Таблицы в IntegrationDB адресуются по схеме `[product].[entity]`:
+Таблицы в IntegrationDB адресуются по схеме `[product].[entity]` (MSSQL) / `"product"."entity"` (PostgreSQL):
 
 - `product=prime, entity=contracts` → `prime.contracts`
 - `product=prime, entity=payments` → `prime.payments`
@@ -197,18 +264,24 @@ src/KafkaDbSinkRouter/
 │   └── AppSettings.cs
 ├── Repositories/
 │   ├── IIntegrationRepository.cs
-│   ├── IntegrationRepository.cs
-│   └── DeduplicationStore.cs
+│   ├── CdcFieldConverter.cs          # Общая валидация идентификаторов и конвертация pgoutput-значений
+│   ├── IntegrationRepository.cs      # MSSQL-провайдер (Dapper)
+│   ├── DeduplicationStore.cs         # MSSQL-дедупликация
+│   ├── PostgresIntegrationRepository.cs  # PostgreSQL-провайдер (Npgsql)
+│   └── PostgresDeduplicationStore.cs     # PostgreSQL-дедупликация
 └── Writers/
     └── IntegrationWriter.cs
 ```
 
 ## Тестирование
 
-Unit-тесты проекта `KafkaDbSinkRouter.Tests` (97 тестов):
+Unit-тесты проекта `KafkaDbSinkRouter.Tests` (120 тестов):
 
 | Файл | Описание |
 |------|----------|
-| [`IntegrationRepositoryTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationRepositoryTests.cs) | Валидация идентификаторов, генерация SQL, `ConvertFieldValue`, обработка ключей и ошибок |
+| [`IntegrationRepositoryTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationRepositoryTests.cs) | Валидация идентификаторов, генерация SQL (MSSQL), `ConvertFieldValue`, обработка ключей и ошибок |
+| [`PostgresIntegrationRepositoryTests.cs`](../../tests/KafkaDbSinkRouter.Tests/PostgresIntegrationRepositoryTests.cs) | SQL-диалект PostgreSQL (кавычки, `ON CONFLICT ... DO NOTHING`), составной ключ, валидация, конвертация значений |
 | [`IntegrationWriterTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationWriterTests.cs) | Маршрутизация `INSERT`/`UPDATE`/`DELETE`, пропуск пустых данных, логирование |
 | [`PgTypeMappingTests.cs`](../../tests/KafkaDbSinkRouter.Tests/PgTypeMappingTests.cs) | `PostgresTimestampParser`: `IsDateTimeType`, `TryParse`, `Normalize` |
+
+Сквозная проверка Postgres-провайдера: `integration-postgres` + `integration-postgres-init` в `docker-compose.yml`, запуск `KafkaDbSinkRouter` с `Provider=Postgres` и отдельной consumer group (например, `Kafka__GroupId=kafka-db-sink-router-pg`) от хоста или из контейнера — детали в [`docs/testing/e2e-tests.md`](../testing/e2e-tests.md).
