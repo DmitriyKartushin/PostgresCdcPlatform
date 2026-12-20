@@ -143,7 +143,7 @@ UNION ALL SELECT 'tables_count', (SELECT count(*)::text FROM pg_publication_tabl
 
 ## Создание пользователя cdc_reader (с правом REPLICATION)
 ```bash
-docker exec prime-db psql -U postgres -d prime_db -f /docker-entrypoint-initdb.d/01-cdc-user.sql
+docker exec prime-db psql -U postgres -d prime_db -f /docker-entrypoint-initdb.d/02-cdc-user.sql
 ```
 
 Или вручную:
@@ -177,6 +177,20 @@ docker exec prime-db psql -U postgres -d prime_db -c "
 SELECT slot_name, plugin, slot_type, active
 FROM pg_replication_slots
 WHERE slot_name = 'prime_slot';
+"
+```
+
+## Проверка таблицы дедупликации AggregateEventPublisher (cdc.processed_messages)
+```bash
+# Структура и права
+docker exec prime-db psql -U postgres -d prime_db -c "\d cdc.processed_messages"
+
+# Последние обработанные сообщения
+docker exec prime-db psql -U prime_user -d prime_db -c "
+SELECT topic, partition_id, kafka_offset, processed_at
+FROM cdc.processed_messages
+ORDER BY processed_at DESC
+LIMIT 20;
 "
 ```
 

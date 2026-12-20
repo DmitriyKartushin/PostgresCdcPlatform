@@ -120,7 +120,7 @@ docker compose up -d
 - Проверьте логи: `docker compose logs`
 - Проверьте, что CDC-сервисы (PrimeCdcRouter, KafkaDbSinkRouter) запущены
 - Проверьте DLQ-топик `prime.cdc.dlq` (в Kafka UI на http://localhost:8080) на наличие ошибок обработки
-- Проверьте таблицу дедупликации `integration.dbo` → `cdc.processed_messages`
+- Проверьте таблицу дедупликации `cdc.processed_messages` в базе `integration`
 
 ### Ошибки подключения к PostgreSQL
 
