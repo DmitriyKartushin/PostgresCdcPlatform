@@ -21,7 +21,9 @@ function Run-PrimeSql {
 
 function Run-IntegrationSql {
     param([string]$sql)
-    docker exec integration-db /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "IntegrationPass123!" -Q $sql -C -h -1 -W 2>&1
+    # Return a single string so `-match` populates $Matches (array -match does not).
+    $output = docker exec integration-db /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "IntegrationPass123!" -d integration -Q $sql -C -h -1 -W 2>&1
+    return ($output -join "`n")
 }
 
 function Get-Logs {
