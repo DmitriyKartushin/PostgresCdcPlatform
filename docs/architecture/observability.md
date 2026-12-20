@@ -59,7 +59,7 @@
 | Метрика | Тип | Labels | Где инкрементируется | Смысл |
 |---------|-----|--------|----------------------|-------|
 | `cdc_consumer_messages_total` | counter | `service`, `topic`, `outcome` | `CdcConsumerService` (sink и AEP) | Итог обработки сообщения Kafka. `outcome`: `processed` — успешно; `dlq` — отправлено в DLQ; `skipped` — намеренно пропущено (нет данных строки или сущность не в `relations`); `error` — необработанная ошибка (offset не закоммичен, сообщение будет повторено) |
-| `cdc_message_processing_seconds` | histogram | `service`, `topic` | `CdcConsumerService` (sink и AEP) | Время обработки сообщения от получения до коммита offset (бакеты 1 мс × 2^0..2^13) |
+| `cdc_message_processing_seconds` | histogram | `service`, `topic` | `CdcConsumerService` (sink и AEP) | Время обработки сообщения (в батчевом режиме AEP — от начала обработки элемента батча до его завершения; бакеты 1 мс × 2^0..2^13) |
 | `cdc_dlq_published_total` | counter | `service`, `reason` | `CdcConsumerService` (sink и AEP) | Сообщения, успешно отправленные в DLQ. `reason`: `deserialization`, `db_write` (sink), `missing_aggregate_id`, `processing` (AEP) |
 | `cdc_dlq_publish_errors_total` | counter | `service`, `dlq_topic` | `KafkaDeadLetterPublisher` | Ошибки публикации самого сообщения в DLQ |
 | `cdc_kafka_consume_errors_total` | counter | `service`, `type` | `CdcConsumerService` (sink и AEP) | Ошибки чтения/коммита Kafka. `type`: `consume` (`ConsumeException`), `kafka` (`KafkaException`), `commit` (ошибка коммита offset) |
@@ -73,6 +73,8 @@
 | `cdc_wal_errors_total` | counter | `service`, `stage` | `CdcRouterHostedService` (router) | Ошибки чтения WAL / hosted-сервиса. `stage`: `reader` |
 
 Нормализация меток: `op` и `event_type` приводятся к `INSERT`/`UPDATE`/`DELETE`/`UNKNOWN` (`CdcMetrics.NormalizeOp`), пустые значения заменяются на `unknown`; длительности неотрицательны.
+
+В батчевом режиме AEP метрики считаются по каждому сообщению (как и при обработке по одному), а offset'ы коммитятся одним вызовом на батч. При сбое элемента батча метрика `outcome="error"` инкрементируется для упавшего сообщения; его offset и offset'ы последующих сообщений не коммитятся (сообщения перечитываются).
 
 ### 1.2. Метрики Kafka (kafka-exporter)
 

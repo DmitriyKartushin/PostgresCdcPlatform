@@ -134,6 +134,15 @@ where: "payments.payment_id = {id}"  # → WHERE payments.payment_id = @id
 5. Строится SQL (`BuildSql`), открывается `NpgsqlConnection`, выполняется `ExecuteScalarAsync`.
 6. Ошибки логируются, метод возвращает `null`.
 
+## Логика LookupIdsAsync (батчевый режим)
+
+Метод [`LookupIdsAsync`](../../src/AggregateEventPublisher/RelationJoin.cs) ищет ID агрегатов для всех сообщений батча за минимальное число обращений к БД:
+
+1. Для каждого запроса локально (без SQL) обрабатываются случаи: нет правила в `relations` → `null` с warning; целевая колонка уже есть в строке → значение из строки; нет PK-колонки → `null` с warning.
+2. Оставшиеся запросы собираются в один `NpgsqlBatch` (по одному `NpgsqlBatchCommand` на запрос с параметром `@id` и явным `NpgsqlDbType`).
+3. Открывается одно `NpgsqlConnection`, начинается транзакция `RepeatableRead` (согласованный снимок БД для всего батча), батч выполняется одним round-trip; результаты читаются через `ExecuteReaderAsync` / `NextResultAsync` в порядке запросов.
+4. При ошибке батчевого выполнения (кроме отмены) логируется ошибка и выполняется fallback на построчный `LookupIdAsync` для каждого отложенного запроса — ошибка одного запроса не обнуляет ID остальных сообщений.
+
 ## Логика BuildSql
 
 Метод [`BuildSql`](../../src/AggregateEventPublisher/RelationJoin.cs) строит SQL-запрос по следующей логике:
@@ -173,10 +182,11 @@ WHERE payments.payment_id = @id AND c.status = 'active' AND a.contract_id = @id
 
 - `IsConfigured` — проверка наличия сущности в `relations`, `virtual` для тестирования
 - `LookupIdAsync` — точка входа, `virtual` для тестирования
+- `LookupIdsAsync` — батчевый поиск (одно подключение, транзакция и `NpgsqlBatch`), `virtual` для тестирования
 - `BuildSql` (internal) — построение SQL из конфигурации
 - `ResolveNpgsqlDbType` (internal static) — определение `NpgsqlDbType` по типу PostgreSQL
 - `ConvertToNativeType` (internal static) — конвертация string в нативный .NET тип
 
 ### IRelationsLookup
 
-[`IRelationsLookup`](../../src/AggregateEventPublisher/IRelationsLookup.cs) — интерфейс сервиса.
+[`IRelationsLookup`](../../src/AggregateEventPublisher/IRelationsLookup.cs) — интерфейс сервиса; `RelationsLookupRequest` — запрос на поиск для одного сообщения батча.

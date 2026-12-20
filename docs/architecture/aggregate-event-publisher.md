@@ -32,6 +32,7 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 
 - Подписывается на Kafka-топики (например, `prime.cdc`) в группе `aggregate-event-publisher`
 - Работает с **ручным коммитом offset** (`EnableAutoCommit = false`, `AutoOffsetReset = Earliest`)
+- Поддерживает **опциональную батчевую обработку** (`BatchSize > 1`, см. ниже); при `BatchSize` = 0 или 1 сообщения обрабатываются по одному, как раньше
 - Десериализует сообщение в [`CdcMessage`](../../src/Shared/CdcMessage.cs)
 - Если сущность (`entity`) отсутствует в секции `relations` (`IRelationsLookup.IsConfigured`) — изменение **пропускается** (`outcome=skipped`, без публикации и без DLQ), offset коммитится
 - Извлекает текущую строку: `After ?? Before ?? Key` (для `INSERT`/`UPDATE` — `After`, для `DELETE` с `FullDeleteMessage` — `Before`, для `KeyDeleteMessage` — `Key`)
@@ -45,6 +46,25 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 - `CommitSafely` ловит `KafkaException` при коммите и логирует ошибку
 
 **Важно:** Если в сообщении нет ни `After`, ни `Before`, ни `Key` (пустая строка), обработка пропускается с debug-логом, offset коммитится.
+
+#### Батчевая обработка
+
+Включается настройкой `AggregateEventPublisher:Kafka:BatchSize` (значение больше 1; `0` или `1` — отключено, поведение по одному сообщению). `BatchTimeoutMs` задаёт максимальное время ожидания заполнения батча после получения первого сообщения.
+
+Одна итерация батчевого режима:
+
+1. **Чтение батча** — первое сообщение читается блокирующе (`Consume(CancellationToken)`), затем до `BatchSize` сообщений добираются через `Consume(TimeSpan)` не дольше `BatchTimeoutMs` после первого. Если сообщений меньше `BatchSize`, батч обрабатывается по таймауту.
+2. **Подготовка** — для каждого сообщения: десериализация, `IsConfigured`, выбор строки `After ?? Before ?? Key`. Терминальные исходы (`DLQ` за ошибку десериализации, `skipped` для неконфигурируемых таблиц/пустой строки) фиксируются без SQL.
+3. **Батчевый lookup** — для всех сообщений, которым нужен `contract_id`, вызывается `IRelationsLookup.LookupIdsAsync` один раз: одно подключение к PostgreSQL, транзакция `RepeatableRead` и один `NpgsqlBatch` (один round-trip) вместо отдельного подключения на каждое сообщение.
+4. **Обработка по порядку** — публикация в `contract.events` или DLQ; ошибка публикации события, как и в одиночном режиме, отправляет исходное сообщение в DLQ.
+5. **Коммит offset'ов** — один вызов `Commit(IEnumerable<TopicPartitionOffset>)` на батч: для каждой партиции коммитится последний успешно обработанный offset + 1.
+
+Безопасность при ошибках:
+
+- При сбое обработки элемента батча коммитится **только успешный префикс** батча; упавшее сообщение и все последующие возвращаются consumer'у через `Seek` к первому необработанному offset'у по каждой партиции и будут перечитаны (сообщения не теряются; повторная публикация уже обработанных безопасна на стороне потребителя). После сбоя — пауза `500 ms` перед повторным чтением.
+- При ошибке батчевого lookup (например, недоступна БД) весь батч перечитывается без коммита.
+- Если `Seek` не удался (например, партиция отозвана при ребалансе), сервис останавливается с ошибкой, чтобы не потерять сообщение; после перезапуска чтение продолжится с закоммиченного offset'а.
+- При остановке сервиса посреди батча коммитится уже обработанный префикс.
 
 #### NormalizeAggregateId
 
@@ -91,6 +111,8 @@ relations:
 
 **Параметризация:** SQL-запрос использует параметр `@id` (NpgsqlParameter) с явным указанием `NpgsqlDbType` на основе типа колонки из `CdcField.Type`; значение конвертируется в нативный .NET-тип (`ConvertToNativeType`). Подробнее — [relations-lookup.md](relations-lookup.md).
 
+**Батчевый поиск:** [`LookupIdsAsync`](../../src/AggregateEventPublisher/RelationJoin.cs) разрешает значения, уже присутствующие в строке, без SQL, а остальные запросы выполняет одним `NpgsqlBatch` в одной транзакции `RepeatableRead` (один round-trip к PostgreSQL). При ошибке батчевого запроса выполняется fallback на построчный `LookupIdAsync`.
+
 ### 3. EventPublisher
 
 [`EventPublisher.cs`](../../src/AggregateEventPublisher/EventPublisher.cs) — Kafka-продюсер с идемпотентностью (`EnableIdempotence = true`, `Acks = All`, `MessageTimeoutMs = 5000`).
@@ -134,7 +156,7 @@ public class AggregateEvent
 [`Program.cs`](../../src/AggregateEventPublisher/Program.cs) — точка входа:
 
 - Загружает и валидирует YAML-конфигурацию `appsettings.yaml` (`aggregate.type`, `aggregate.id_column`, непустая секция `relations`, у каждой записи — `contract_id_column`, `pk_column`, у JOIN'ов — `table`, `on`)
-- Загружает инфраструктурные настройки из `appsettings.json` (`AggregateEventPublisher:ConnectionString`, `Schema`, `Kafka:*`), валидирует connection string и Kafka (`BootstrapServers`, `GroupId`, непустые `Topics`, `OutputTopic`, `DlqTopic`)
+- Загружает инфраструктурные настройки из `appsettings.json` (`AggregateEventPublisher:ConnectionString`, `Schema`, `Kafka:*`), валидирует connection string и Kafka (`BootstrapServers`, `GroupId`, непустые `Topics`, `OutputTopic`, `DlqTopic`, `BatchSize` в диапазоне 0..10000, неотрицательный `BatchTimeoutMs`)
 - При ошибке конфигурации выводит сообщение в `Console.Error` и устанавливает `Environment.ExitCode = 1`
 - Регистрирует `IRelationsLookup`, `IEventPublisher`, `IDeadLetterPublisher`, `CdcConsumerService` в DI-контейнере
 - Запускает `CdcConsumerService` как `HostedService`
@@ -179,11 +201,15 @@ relations:
       "GroupId": "aggregate-event-publisher",
       "Topics": [ "prime.cdc" ],
       "OutputTopic": "contract.events",
-      "DlqTopic": "prime.cdc.dlq"
+      "DlqTopic": "prime.cdc.dlq",
+      "BatchSize": 100,
+      "BatchTimeoutMs": 200
     }
   }
 }
 ```
+
+`BatchSize` — размер батча (`0` или `1` отключает батчевую обработку, сообщения обрабатываются по одному); `BatchTimeoutMs` — максимальное ожидание заполнения батча после первого сообщения.
 
 ## Развёртывание
 
@@ -202,9 +228,9 @@ relations:
 
 | Файл | Описание |
 |------|----------|
-| [`RelationsLookupTests.cs`](../../tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | `IsConfigured`, `BuildSql` (JOIN'ы, несколько WHERE через AND, fallback), `LookupIdAsync`, `ConvertToNativeType`, `ResolveNpgsqlDbType` |
+| [`RelationsLookupTests.cs`](../../tests/AggregateEventPublisher.Tests/RelationsLookupTests.cs) | `IsConfigured`, `BuildSql` (JOIN'ы, несколько WHERE через AND, fallback), `LookupIdAsync`, `LookupIdsAsync` (батч, fallback), `ConvertToNativeType`, `ResolveNpgsqlDbType` |
 | [`EventPublisherTests.cs`](../../tests/AggregateEventPublisher.Tests/EventPublisherTests.cs) | Сериализация `AggregateEvent` в camelCase, `Dispose` |
-| [`CdcConsumerServiceTests.cs`](../../tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | Обработка сообщений, DLQ, ручной коммит, `NormalizeAggregateId`, валидация конструктора |
+| [`CdcConsumerServiceTests.cs`](../../tests/AggregateEventPublisher.Tests/CdcConsumerServiceTests.cs) | Обработка сообщений, DLQ, ручной коммит, батчевый режим (батчевый lookup, коммит префикса, `Seek` при сбое, отключение батчей), `NormalizeAggregateId`, валидация конструктора |
 
 ## Поток данных (sequence diagram)
 

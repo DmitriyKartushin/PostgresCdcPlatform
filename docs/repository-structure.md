@@ -117,7 +117,7 @@ PostgresCdcPlatform/
 │   │   ├── ObservabilityTests.cs      # CdcMetrics и MetricsServerHost
 │   │   ├── WalRowMapperTests.cs
 │   │   └── TestLogger.cs
-│   ├── AggregateEventPublisher.Tests/ # 62 unit теста
+│   ├── AggregateEventPublisher.Tests/ # 80 unit тестов
 │   │   ├── CdcConsumerServiceTests.cs
 │   │   ├── EventPublisherTests.cs
 │   │   ├── RelationsLookupTests.cs

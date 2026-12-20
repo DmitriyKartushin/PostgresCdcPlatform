@@ -307,6 +307,343 @@ public class CdcConsumerServiceTests
         consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Never);
     }
 
+    // ===== Batch processing =====
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_WithValidMessages_ShouldLookupBatchPublishAllAndCommitOnce()
+    {
+        // Arrange
+        var first = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 456L, 2000), offset: 7);
+        var second = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 457L, 2001), offset: 8);
+        var consumerMock = CreateBatchConsumerMock(first, second);
+        var service = CreateService(consumerMock.Object, batchSize: 2);
+        List<TopicPartitionOffset>? committed = null;
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()))
+            .Callback<IEnumerable<TopicPartitionOffset>>(offsets => committed = offsets.ToList());
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<object?>)new object?[] { 456L, 457L });
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _relationsLookupMock.Verify(
+            x => x.LookupIdsAsync(
+                It.Is<IReadOnlyList<RelationsLookupRequest>>(r => r.Count == 2 && r[0].Entity == "contracts"),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        _relationsLookupMock.Verify(
+            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.Is<AggregateEvent>(e => e.AggregateId is long && (long)e.AggregateId == 456L), It.IsAny<CancellationToken>()),
+            Times.Once);
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.Is<AggregateEvent>(e => e.AggregateId is long && (long)e.AggregateId == 457L), It.IsAny<CancellationToken>()),
+            Times.Once);
+        consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Never);
+
+        Assert.NotNull(committed);
+        var tpo = Assert.Single(committed!);
+        Assert.Equal("prime.cdc", tpo.Topic);
+        Assert.Equal(0, tpo.Partition.Value);
+        Assert.Equal(9, tpo.Offset.Value);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_WithMixedOutcomes_ShouldSkipDlqPublishAndCommitAll()
+    {
+        // Arrange
+        var unknown = new CdcMessage
+        {
+            Table = "unknown_table",
+            Op = "INSERT",
+            After = new Dictionary<string, CdcField> { { "id", new CdcField { Value = 1, Type = "integer" } } },
+            TsMs = 1000
+        };
+        var valid = new CdcMessage
+        {
+            Table = "payments",
+            Op = "INSERT",
+            After = new Dictionary<string, CdcField> { { "payment_id", new CdcField { Value = "10", Type = "bigint" } } },
+            TsMs = 1002
+        };
+
+        var first = CreateConsumeResult(JsonSerializer.Serialize(unknown), offset: 10);
+        var second = CreateConsumeResult("invalid json", offset: 11);
+        var third = CreateConsumeResult(JsonSerializer.Serialize(valid), offset: 12);
+        var consumerMock = CreateBatchConsumerMock(first, second, third);
+        var service = CreateService(consumerMock.Object, batchSize: 3);
+        List<TopicPartitionOffset>? committed = null;
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()))
+            .Callback<IEnumerable<TopicPartitionOffset>>(offsets => committed = offsets.ToList());
+
+        _relationsLookupMock
+            .Setup(x => x.IsConfigured("unknown_table"))
+            .Returns(false);
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<object?>)new object?[] { 789L });
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _relationsLookupMock.Verify(
+            x => x.LookupIdsAsync(
+                It.Is<IReadOnlyList<RelationsLookupRequest>>(r => r.Count == 1 && r[0].Entity == "payments"),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        _deadLetterPublisherMock.Verify(
+            x => x.PublishAsync(
+                "prime.cdc",
+                It.IsAny<string>(),
+                "invalid json",
+                It.Is<string>(s => s.Contains("Deserialization", StringComparison.OrdinalIgnoreCase)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.Is<AggregateEvent>(e => e.AggregateId is long && (long)e.AggregateId == 789L), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        Assert.NotNull(committed);
+        var tpo = Assert.Single(committed!);
+        Assert.Equal(13, tpo.Offset.Value);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_WithFewerMessagesThanBatchSize_ShouldProcessOnTimeout()
+    {
+        // Arrange
+        var first = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 456L, 2000), offset: 1);
+        var consumerMock = CreateBatchConsumerMock(first);
+        var service = CreateService(consumerMock.Object, batchSize: 10, batchTimeoutMs: 10);
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()));
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<object?>)new object?[] { 456L });
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        consumerMock.Verify(
+            x => x.Commit(It.Is<IEnumerable<TopicPartitionOffset>>(o => o.Count() == 1 && o.Single().Offset.Value == 2)),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_WhenItemFails_ShouldCommitPrefixAndRewindFailedAndRemaining()
+    {
+        // Arrange
+        var first = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 100L, 1000), offset: 1);
+        var second = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 101L, 1001), offset: 2);
+        var third = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 102L, 1002), offset: 3);
+        var consumerMock = CreateBatchConsumerMock(first, second, third);
+        var service = CreateService(consumerMock.Object, batchSize: 3);
+        List<TopicPartitionOffset>? committed = null;
+        var publishedIds = new List<object>();
+        List<TopicPartitionOffset>? rewinded = null;
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()))
+            .Callback<IEnumerable<TopicPartitionOffset>>(offsets => committed = offsets.ToList());
+        consumerMock
+            .Setup(x => x.Seek(It.IsAny<TopicPartitionOffset>()))
+            .Callback<TopicPartitionOffset>(tpo => rewinded = new List<TopicPartitionOffset> { tpo });
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<object?>)new object?[] { 100L, 101L, 102L });
+
+        _eventPublisherMock
+            .Setup(x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()))
+            .Returns<AggregateEvent, CancellationToken>((e, _) =>
+            {
+                if (e.AggregateId is long id && id == 101L)
+                    return Task.FromException(new InvalidOperationException("publish failed"));
+                publishedIds.Add(e.AggregateId);
+                return Task.CompletedTask;
+            });
+        _deadLetterPublisherMock
+            .Setup(x => x.PublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("dlq failed"));
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        Assert.Equal(new object[] { 100L }, publishedIds);
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.Is<AggregateEvent>(e => e.AggregateId is long && (long)e.AggregateId == 102L), It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        Assert.NotNull(committed);
+        var committedOffset = Assert.Single(committed!);
+        Assert.Equal(2, committedOffset.Offset.Value);
+
+        Assert.NotNull(rewinded);
+        var rewindOffset = Assert.Single(rewinded!);
+        Assert.Equal(0, rewindOffset.Partition.Value);
+        Assert.Equal(2, rewindOffset.Offset.Value);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_WhenBatchLookupThrows_ShouldNotCommitPublishOrLoseMessages()
+    {
+        // Arrange
+        var first = CreateConsumeResult(CreateCdcJson("payments", "payment_id", 1L, 1000), offset: 1);
+        var second = CreateConsumeResult(CreateCdcJson("payments", "payment_id", 2L, 1001), offset: 2);
+        var consumerMock = CreateBatchConsumerMock(first, second);
+        var service = CreateService(consumerMock.Object, batchSize: 2);
+        List<TopicPartitionOffset>? rewinded = null;
+
+        consumerMock
+            .Setup(x => x.Seek(It.IsAny<TopicPartitionOffset>()))
+            .Callback<TopicPartitionOffset>(tpo => rewinded = new List<TopicPartitionOffset> { tpo });
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("db down"));
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Never);
+        consumerMock.Verify(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()), Times.Never);
+        _eventPublisherMock.Verify(
+            x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _deadLetterPublisherMock.Verify(
+            x => x.PublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        Assert.NotNull(rewinded);
+        var rewindOffset = Assert.Single(rewinded!);
+        Assert.Equal(1, rewindOffset.Offset.Value);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_AcrossPartitions_ShouldCommitHandledPrefixPerPartitionAndRewindUnprocessed()
+    {
+        // Arrange
+        var p0First = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 100L, 1000), offset: 1, partition: 0);
+        var p1First = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 101L, 1001), offset: 5, partition: 1);
+        var p0Second = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 102L, 1002), offset: 2, partition: 0);
+        var p1Second = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 103L, 1003), offset: 6, partition: 1);
+        var consumerMock = CreateBatchConsumerMock(p0First, p1First, p0Second, p1Second);
+        var service = CreateService(consumerMock.Object, batchSize: 4);
+        List<TopicPartitionOffset>? committed = null;
+        var rewinded = new List<TopicPartitionOffset>();
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()))
+            .Callback<IEnumerable<TopicPartitionOffset>>(offsets => committed = offsets.ToList());
+        consumerMock
+            .Setup(x => x.Seek(It.IsAny<TopicPartitionOffset>()))
+            .Callback<TopicPartitionOffset>(tpo => rewinded.Add(tpo));
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<object?>)new object?[] { 100L, 101L, 102L, 103L });
+
+        _eventPublisherMock
+            .Setup(x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()))
+            .Returns<AggregateEvent, CancellationToken>((e, _) =>
+            {
+                if (e.AggregateId is long id && id == 102L)
+                    return Task.FromException(new InvalidOperationException("publish failed"));
+                return Task.CompletedTask;
+            });
+        _deadLetterPublisherMock
+            .Setup(x => x.PublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("dlq failed"));
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        Assert.NotNull(committed);
+        Assert.Equal(2, committed!.Count);
+        Assert.Contains(committed, o => o.Partition.Value == 0 && o.Offset.Value == 2);
+        Assert.Contains(committed, o => o.Partition.Value == 1 && o.Offset.Value == 6);
+
+        Assert.Equal(2, rewinded.Count);
+        Assert.Contains(rewinded, o => o.Partition.Value == 0 && o.Offset.Value == 2);
+        Assert.Contains(rewinded, o => o.Partition.Value == 1 && o.Offset.Value == 6);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithBatchSizeDisabled_ShouldUseSingleMessageLookupAndCommit()
+    {
+        // Arrange
+        var cdcMessage = new CdcMessage
+        {
+            Table = "contracts",
+            Op = "UPDATE",
+            After = new Dictionary<string, CdcField>
+            {
+                { "contract_id", new CdcField { Value = 456, Type = "integer" } }
+            },
+            TsMs = 2000
+        };
+        var consumerMock = CreateConsumerMock(JsonSerializer.Serialize(cdcMessage));
+        var service = CreateService(consumerMock.Object, batchSize: 0);
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdAsync("contracts", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(456L);
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _relationsLookupMock.Verify(
+            x => x.LookupIdAsync("contracts", It.IsAny<Dictionary<string, CdcField>>(), DefaultAggregateIdColumn, It.IsAny<CancellationToken>()),
+            Times.Once);
+        _relationsLookupMock.Verify(
+            x => x.LookupIdsAsync(It.IsAny<IReadOnlyList<RelationsLookupRequest>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
+        consumerMock.Verify(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()), Times.Never);
+    }
+
     [Fact]
     public async Task ExecuteAsync_WithConsumeException_ShouldLogErrorAndContinue()
     {
@@ -403,6 +740,32 @@ public class CdcConsumerServiceTests
         Assert.Contains("Aggregate ID column", ex.Message);
     }
 
+    [Fact]
+    public void Constructor_WithNegativeBatchSize_ShouldThrow()
+    {
+        // Arrange & Act & Assert
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new CdcConsumerService(
+                new Mock<IConsumer<string, string>>().Object, new List<string> { "prime.cdc" },
+                _relationsLookupMock.Object, _eventPublisherMock.Object,
+                _deadLetterPublisherMock.Object,
+                DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics(),
+                batchSize: -1));
+    }
+
+    [Fact]
+    public void Constructor_WithNegativeBatchTimeout_ShouldThrow()
+    {
+        // Arrange & Act & Assert
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new CdcConsumerService(
+                new Mock<IConsumer<string, string>>().Object, new List<string> { "prime.cdc" },
+                _relationsLookupMock.Object, _eventPublisherMock.Object,
+                _deadLetterPublisherMock.Object,
+                DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics(),
+                batchTimeoutMs: -1));
+    }
+
     [Theory]
     [InlineData("123", 123L)]
     [InlineData("0", 0L)]
@@ -465,7 +828,10 @@ public class CdcConsumerServiceTests
 
     private static CdcMetrics CreateMetrics() => new("aggregate-event-publisher");
 
-    private CdcConsumerService CreateService(IConsumer<string, string> consumer)
+    private CdcConsumerService CreateService(
+        IConsumer<string, string> consumer,
+        int batchSize = 1,
+        int batchTimeoutMs = 200)
     {
         return new CdcConsumerService(
             consumer,
@@ -476,7 +842,71 @@ public class CdcConsumerServiceTests
             DefaultAggregateType,
             DefaultAggregateIdColumn,
             _loggerMock.Object,
-            CreateMetrics());
+            CreateMetrics(),
+            batchSize,
+            batchTimeoutMs);
+    }
+
+    private static string CreateCdcJson(string entity, string pkColumn, object pkValue, long tsMs)
+    {
+        var cdcMessage = new CdcMessage
+        {
+            Table = entity,
+            Op = "INSERT",
+            After = new Dictionary<string, CdcField>
+            {
+                { pkColumn, new CdcField { Value = pkValue, Type = "bigint" } }
+            },
+            TsMs = tsMs
+        };
+        return JsonSerializer.Serialize(cdcMessage);
+    }
+
+    private static ConsumeResult<string, string> CreateConsumeResult(
+        string messageValue,
+        long offset,
+        string key = "test-key",
+        int partition = 0,
+        string topic = "prime.cdc")
+    {
+        return new ConsumeResult<string, string>
+        {
+            Message = new Message<string, string>
+            {
+                Key = key,
+                Value = messageValue
+            },
+            Topic = topic,
+            Partition = new Partition(partition),
+            Offset = new Offset(offset)
+        };
+    }
+
+    /// <summary>
+    /// Создаёт mock consumer'а для батчевого режима: первое сообщение читается через
+    /// Consume(CancellationToken), остальные — через Consume(TimeSpan); после этого цикл
+    /// останавливается OperationCanceledException на следующем блокирующем чтении.
+    /// </summary>
+    private static Mock<IConsumer<string, string>> CreateBatchConsumerMock(
+        ConsumeResult<string, string> first,
+        params ConsumeResult<string, string>[] rest)
+    {
+        var consumerMock = new Mock<IConsumer<string, string>>();
+
+        consumerMock
+            .SetupSequence(x => x.Consume(It.IsAny<CancellationToken>()))
+            .Returns(first)
+            .Throws(new OperationCanceledException());
+
+        var timeoutSequence = consumerMock.SetupSequence(x => x.Consume(It.IsAny<TimeSpan>()));
+        foreach (var result in rest)
+            timeoutSequence = timeoutSequence.Returns(result);
+        timeoutSequence.Returns((ConsumeResult<string, string>)null!);
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()));
+
+        return consumerMock;
     }
 
     private static async Task RunServiceAsync(CdcConsumerService service)

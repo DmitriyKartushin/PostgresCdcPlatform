@@ -182,6 +182,152 @@ public class RelationsLookup : IRelationsLookup
         }
     }
 
+    /// <summary>
+    /// Батчевый поиск aggregateId: значения, уже присутствующие в строке, берутся без SQL,
+    /// остальные запросы выполняются одним round-trip к PostgreSQL (NpgsqlBatch в одной транзакции).
+    /// При ошибке батчевого выполнения выполняется fallback на построчный поиск, чтобы ошибка одного
+    /// запроса не приводила к потере ID остальных сообщений батча.
+    /// </summary>
+    /// <param name="requests">Запросы на поиск (в порядке батча).</param>
+    /// <param name="targetColumn">Имя целевой колонки (допускается префикс таблицы через точку).</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Список ID агрегатов в порядке <paramref name="requests"/>; null — ID не найден.</returns>
+    public virtual async Task<IReadOnlyList<object?>> LookupIdsAsync(
+        IReadOnlyList<RelationsLookupRequest> requests,
+        string targetColumn,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        if (requests.Count == 0)
+            return Array.Empty<object?>();
+
+        var columnName = ExtractColumnName(targetColumn);
+        var results = new object?[requests.Count];
+        var pending = new List<PendingLookup>(requests.Count);
+
+        for (var i = 0; i < requests.Count; i++)
+        {
+            var request = requests[i];
+            if (request?.Entity == null || request.CurrentRow == null)
+            {
+                results[i] = null;
+                continue;
+            }
+
+            if (!_relations.TryGetValue(request.Entity, out var relationConfig))
+            {
+                _logger.LogWarning("No relations configured for entity: {Entity}", request.Entity);
+                continue;
+            }
+
+            if (columnName != null
+                && request.CurrentRow.TryGetValue(columnName, out var existingField)
+                && existingField?.Value != null)
+            {
+                _logger.LogDebug("{TargetColumn} already present in row for entity={Entity}, skipping SQL lookup",
+                    targetColumn, request.Entity);
+                results[i] = ExtractValue(existingField.Value);
+                continue;
+            }
+
+            if (!request.CurrentRow.TryGetValue(relationConfig.PkColumn, out var pkField) || pkField?.Value == null)
+            {
+                _logger.LogWarning("PK column {PkColumn} not found in entity {Entity}",
+                    relationConfig.PkColumn, request.Entity);
+                continue;
+            }
+
+            var pkValue = ExtractValue(pkField.Value);
+            var dbType = ResolveNpgsqlDbType(pkField.Type);
+            var nativeValue = ConvertToNativeType(pkValue, dbType);
+            var sql = BuildSql(request.Entity, relationConfig);
+            pending.Add(new PendingLookup(i, request, pkValue, sql, dbType, nativeValue));
+        }
+
+        if (pending.Count == 0)
+            return results;
+
+        try
+        {
+            await ExecuteBatchLookupAsync(pending, results, targetColumn, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Batch lookup of {TargetColumn} failed for {Count} requests, falling back to per-request lookup",
+                targetColumn, pending.Count);
+            foreach (var item in pending)
+            {
+                results[item.Index] = await LookupIdAsync(
+                    item.Request.Entity,
+                    item.Request.CurrentRow,
+                    targetColumn,
+                    cancellationToken);
+            }
+        }
+
+        return results;
+    }
+
+    private async Task ExecuteBatchLookupAsync(
+        List<PendingLookup> pending,
+        object?[] results,
+        string targetColumn,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(cancellationToken);
+
+        // RepeatableRead даёт согласованный снимок БД для всех запросов батча.
+        await using var transaction = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+
+        await using var batch = new NpgsqlBatch(conn, transaction);
+        foreach (var item in pending)
+        {
+            var command = new NpgsqlBatchCommand(item.Sql);
+            command.Parameters.Add(new NpgsqlParameter("@id", item.DbType)
+            {
+                Value = item.NativeValue ?? DBNull.Value
+            });
+            batch.BatchCommands.Add(command);
+        }
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        for (var i = 0; i < pending.Count; i++)
+        {
+            var item = pending[i];
+            object? value = null;
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                value = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetValue(0);
+            }
+
+            results[item.Index] = value;
+            if (value != null)
+            {
+                _logger.LogDebug("Found {TargetColumn} for entity={Entity}, pk={PkValue}",
+                    targetColumn, item.Request.Entity, item.PkValue);
+            }
+
+            if (i < pending.Count - 1)
+                await reader.NextResultAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private sealed record PendingLookup(
+        int Index,
+        RelationsLookupRequest Request,
+        object? PkValue,
+        string Sql,
+        NpgsqlDbType DbType,
+        object? NativeValue);
+
     private static object? ExtractValue(object? value)
     {
         if (value is JsonElement je)

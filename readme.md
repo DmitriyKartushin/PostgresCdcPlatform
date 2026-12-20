@@ -111,6 +111,7 @@ KafkaDbSinkRouter
 - публикует события в `contract.events` для внешней системы
 - проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
 - коммитит offset вручную (только после успешной обработки или отправки в DLQ); повторная обработка безопасна
+- поддерживает опциональную батчевую обработку (`BatchSize > 1`): чтение батча из Kafka, батчевый поиск `contract_id` одним `NpgsqlBatch`, один коммит offset'ов на батч с безопасным коммитом только успешного префикса и перечитыванием упавших сообщений
 
 **KafkaDbSinkRouter:**
 
@@ -297,7 +298,7 @@ relations:
 **AggregateEventPublisher** (`appsettings.yaml` + `appsettings.json`):
 
 - `appsettings.yaml` (underscore naming): секции `aggregate` (`type`, `id_column`) и `relations`.
-- `appsettings.json`: `AggregateEventPublisher:ConnectionString`, `AggregateEventPublisher:Schema`, `AggregateEventPublisher:Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `OutputTopic`, `DlqTopic`).
+- `appsettings.json`: `AggregateEventPublisher:ConnectionString`, `AggregateEventPublisher:Schema`, `AggregateEventPublisher:Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `OutputTopic`, `DlqTopic`, `BatchSize` — 0/1 отключает батчи, `BatchTimeoutMs`).
 - `Program.cs` валидирует YAML (`aggregate`, `relations`) и Kafka/connection string; при ошибке — `Environment.ExitCode = 1`.
 
 **KafkaDbSinkRouter** (`appsettings.json`):
@@ -468,14 +469,14 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **233 unit-теста** в 3 проектах и **5 интеграционных тестов**.
+Платформа имеет полное покрытие тестами — **247 unit-тестов** в 3 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (233 теста, все проходят)
+## Unit тесты (247 тестов, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
 | [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 47 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher, наблюдаемость (`CdcMetrics`, `MetricsServerHost`) |
-| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 66 | Consumer (DLQ, ручной коммит, пропуск неконфигурируемых таблиц, `NormalizeAggregateId`), relations lookup (`IsConfigured`, `BuildSql`, конвертация типов), event publishing |
+| [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 80 | Consumer (DLQ, ручной коммит, пропуск неконфигурируемых таблиц, батчевый режим: батчевый lookup, коммит префикса, `Seek` при сбое, отключение батчей, `NormalizeAggregateId`), relations lookup (`IsConfigured`, `LookupIdsAsync`, `BuildSql`, конвертация типов), event publishing |
 | [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 120 | Integration writer, repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
 
 ## Integration тесты (5 тестов)

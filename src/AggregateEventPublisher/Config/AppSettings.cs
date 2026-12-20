@@ -50,6 +50,17 @@ public class KafkaSettings
     /// DLQ-топик для необработанных сообщений.
     /// </summary>
     public string DlqTopic { get; set; } = "prime.cdc.dlq";
+
+    /// <summary>
+    /// Размер батча сообщений, читаемых consumer'ом за одну итерацию.
+    /// Значение 0 или 1 отключает батчевую обработку (сообщения обрабатываются по одному).
+    /// </summary>
+    public int BatchSize { get; set; } = 1;
+
+    /// <summary>
+    /// Максимальное время ожидания заполнения батча после получения первого сообщения, миллисекунды.
+    /// </summary>
+    public int BatchTimeoutMs { get; set; } = 200;
 }
 
 /// <summary>

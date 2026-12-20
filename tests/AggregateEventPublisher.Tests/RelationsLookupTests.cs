@@ -436,6 +436,127 @@ public class RelationsLookupTests
         Assert.Equal("123", result);
     }
 
+    // ===== LookupIdsAsync (batch) =====
+
+    [Fact]
+    public async Task LookupIdsAsync_WithEmptyRequests_ShouldReturnEmpty()
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>());
+
+        // Act
+        var result = await lookup.LookupIdsAsync(Array.Empty<RelationsLookupRequest>(), "contract_id");
+
+        // Assert
+        Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task LookupIdsAsync_WithTargetColumnInRow_ShouldResolveLocallyWithoutSql()
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>
+        {
+            { "contracts", new RelationEntry { PkColumn = "contract_id", TargetColumn = "contract_id" } }
+        });
+        var requests = new List<RelationsLookupRequest>
+        {
+            new("contracts", new Dictionary<string, CdcField>
+            {
+                { "contract_id", new CdcField { Value = 11L, Type = "bigint" } }
+            }),
+            new("contracts", new Dictionary<string, CdcField>
+            {
+                { "contract_id", new CdcField { Value = 22L, Type = "bigint" } }
+            })
+        };
+
+        // Act
+        var result = await lookup.LookupIdsAsync(requests, "contract_id");
+
+        // Assert
+        Assert.Equal(2, result.Count);
+        Assert.Equal(11L, result[0]);
+        Assert.Equal(22L, result[1]);
+    }
+
+    [Fact]
+    public async Task LookupIdsAsync_WithUnknownEntity_ShouldReturnNullWithoutSql()
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>
+        {
+            { "contracts", new RelationEntry { PkColumn = "contract_id", TargetColumn = "contract_id" } }
+        });
+        var requests = new List<RelationsLookupRequest>
+        {
+            new("unknown_table", new Dictionary<string, CdcField>
+            {
+                { "id", new CdcField { Value = 1, Type = "integer" } }
+            })
+        };
+
+        // Act
+        var result = await lookup.LookupIdsAsync(requests, "contract_id");
+
+        // Assert
+        Assert.Single(result);
+        Assert.Null(result[0]);
+    }
+
+    [Fact]
+    public async Task LookupIdsAsync_WithMissingPkColumn_ShouldReturnNullWithoutSql()
+    {
+        // Arrange
+        var lookup = CreateLookup(new Dictionary<string, RelationEntry>
+        {
+            { "payments", new RelationEntry { PkColumn = "payment_id", TargetColumn = "contract_id" } }
+        });
+        var requests = new List<RelationsLookupRequest>
+        {
+            new("payments", new Dictionary<string, CdcField>
+            {
+                { "account_id", new CdcField { Value = 1, Type = "bigint" } }
+            })
+        };
+
+        // Act
+        var result = await lookup.LookupIdsAsync(requests, "contract_id");
+
+        // Assert
+        Assert.Single(result);
+        Assert.Null(result[0]);
+    }
+
+    [Fact]
+    public async Task LookupIdsAsync_WhenBatchSqlFails_ShouldFallbackToPerRequestLookup()
+    {
+        // Arrange: закрытый порт, чтобы SQL-ветка гарантированно упала и сработал fallback.
+        var relations = new Dictionary<string, RelationEntry>
+        {
+            { "payments", new RelationEntry { PkColumn = "payment_id", TargetColumn = "contract_id" } }
+        };
+        var lookup = new RelationsLookup(
+            relations,
+            "Host=127.0.0.1;Port=1;Database=test;Username=postgres;Password=test;Timeout=1;Pooling=false",
+            "prime",
+            TestLogger.Create<RelationsLookup>());
+        var requests = new List<RelationsLookupRequest>
+        {
+            new("payments", new Dictionary<string, CdcField>
+            {
+                { "payment_id", new CdcField { Value = "123", Type = "bigint" } }
+            })
+        };
+
+        // Act
+        var result = await lookup.LookupIdsAsync(requests, "contract_id");
+
+        // Assert
+        Assert.Single(result);
+        Assert.Null(result[0]);
+    }
+
     // ===== ConvertToNativeType =====
 
     [Theory]

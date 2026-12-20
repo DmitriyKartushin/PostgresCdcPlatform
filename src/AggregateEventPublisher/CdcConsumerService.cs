@@ -11,6 +11,8 @@ namespace AggregateEventPublisher;
 /// Читает CDC-события из Kafka, находит целевой ID (например, contract_id) через relations,
 /// публикует события агрегатов в выходной топик.
 /// Использует ручной коммит offset и DLQ для проблемных сообщений.
+/// Поддерживает опциональную батчевую обработку (BatchSize &gt; 1): чтение батча сообщений,
+/// батчевый поиск ID агрегатов одним round-trip к PostgreSQL и коммит offset'ов батча одним вызовом.
 /// </summary>
 public class CdcConsumerService : BackgroundService
 {
@@ -19,6 +21,8 @@ public class CdcConsumerService : BackgroundService
         PropertyNameCaseInsensitive = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
+
+    private static readonly TimeSpan BatchFailureBackoff = TimeSpan.FromMilliseconds(500);
 
     private readonly IConsumer<string, string> _consumer;
     private readonly IRelationsLookup _relationsLookup;
@@ -29,6 +33,9 @@ public class CdcConsumerService : BackgroundService
     private readonly List<string> _topics;
     private readonly string _aggregateType;
     private readonly string _aggregateIdColumn;
+    private readonly int _batchSize;
+    private readonly int _batchTimeoutMs;
+    private readonly bool _batchingEnabled;
 
     /// <summary>
     /// Создаёт консьюмер CDC-событий.
@@ -43,6 +50,8 @@ public class CdcConsumerService : BackgroundService
     /// <param name="aggregateIdColumn">Колонка ID агрегата.</param>
     /// <param name="logger">Логгер.</param>
     /// <param name="metrics">Метрики сервиса.</param>
+    /// <param name="batchSize">Размер батча; 0 или 1 отключает батчевую обработку.</param>
+    /// <param name="batchTimeoutMs">Максимальное время ожидания заполнения батча, миллисекунды.</param>
     public CdcConsumerService(
         string bootstrapServers,
         string groupId,
@@ -53,7 +62,9 @@ public class CdcConsumerService : BackgroundService
         string aggregateType,
         string aggregateIdColumn,
         ILogger<CdcConsumerService> logger,
-        CdcMetrics metrics)
+        CdcMetrics metrics,
+        int batchSize = 1,
+        int batchTimeoutMs = 200)
         : this(
             CreateConsumer(bootstrapServers, groupId, logger),
             topics,
@@ -63,7 +74,9 @@ public class CdcConsumerService : BackgroundService
             aggregateType,
             aggregateIdColumn,
             logger,
-            metrics)
+            metrics,
+            batchSize,
+            batchTimeoutMs)
     {
     }
 
@@ -76,7 +89,9 @@ public class CdcConsumerService : BackgroundService
         string aggregateType,
         string aggregateIdColumn,
         ILogger<CdcConsumerService> logger,
-        CdcMetrics metrics)
+        CdcMetrics metrics,
+        int batchSize = 1,
+        int batchTimeoutMs = 200)
     {
         _consumer = consumer ?? throw new ArgumentNullException(nameof(consumer));
         ArgumentNullException.ThrowIfNull(relationsLookup);
@@ -91,6 +106,10 @@ public class CdcConsumerService : BackgroundService
             throw new ArgumentException("Aggregate type must not be empty", nameof(aggregateType));
         if (string.IsNullOrWhiteSpace(aggregateIdColumn))
             throw new ArgumentException("Aggregate ID column must not be empty", nameof(aggregateIdColumn));
+        if (batchSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(batchSize), "Batch size must not be negative");
+        if (batchTimeoutMs < 0)
+            throw new ArgumentOutOfRangeException(nameof(batchTimeoutMs), "Batch timeout must not be negative");
 
         _relationsLookup = relationsLookup;
         _eventPublisher = eventPublisher;
@@ -100,10 +119,13 @@ public class CdcConsumerService : BackgroundService
         _topics = topics;
         _aggregateType = aggregateType;
         _aggregateIdColumn = aggregateIdColumn;
+        _batchSize = batchSize <= 1 ? 1 : batchSize;
+        _batchTimeoutMs = batchTimeoutMs;
+        _batchingEnabled = _batchSize > 1;
 
         _logger.LogInformation(
-            "CdcConsumerService initialized. Topics: {Topics}, AggregateType: {AggregateType}, IdColumn: {IdColumn}",
-            string.Join(", ", topics), _aggregateType, _aggregateIdColumn);
+            "CdcConsumerService initialized. Topics: {Topics}, AggregateType: {AggregateType}, IdColumn: {IdColumn}, BatchSize: {BatchSize}, BatchTimeoutMs: {BatchTimeoutMs}",
+            string.Join(", ", topics), _aggregateType, _aggregateIdColumn, _batchSize, _batchTimeoutMs);
     }
 
     /// <inheritdoc />
@@ -117,52 +139,10 @@ public class CdcConsumerService : BackgroundService
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                ConsumeResult<string, string>? result;
-                try
-                {
-                    result = _consumer.Consume(stoppingToken);
-                }
-                catch (ConsumeException ex)
-                {
-                    _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeConsume);
-                    _logger.LogError(ex, "Consume error occurred");
-                    continue;
-                }
-                catch (KafkaException ex)
-                {
-                    _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
-                    _logger.LogError(ex, "Kafka error occurred while consuming");
-                    continue;
-                }
-
-                if (result?.Message == null)
-                    continue;
-
-                var startedAt = Stopwatch.GetTimestamp();
-                var outcome = CdcMetrics.OutcomeError;
-                try
-                {
-                    // Повторная обработка безопасна: событие идемпотентно,
-                    // источник правды о прогрессе — закоммиченные offset'ы.
-                    outcome = await ProcessMessageAsync(result, stoppingToken);
-                    CommitSafely(result);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex,
-                        "Failed to handle message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
-                        result.Topic, result.Partition.Value, result.Offset.Value, result.Message.Key);
-                    // Offset не коммитим — сообщение будет обработано повторно.
-                }
-
-                _metrics.RecordMessageProcessed(
-                    result.Topic,
-                    outcome,
-                    Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
+                if (_batchingEnabled)
+                    await ConsumeBatchIterationAsync(stoppingToken);
+                else
+                    await ConsumeSingleIterationAsync(stoppingToken);
             }
         }
         catch (OperationCanceledException)
@@ -172,6 +152,359 @@ public class CdcConsumerService : BackgroundService
         finally
         {
             _consumer.Close();
+        }
+    }
+
+    private async Task ConsumeSingleIterationAsync(CancellationToken stoppingToken)
+    {
+        ConsumeResult<string, string>? result;
+        try
+        {
+            result = _consumer.Consume(stoppingToken);
+        }
+        catch (ConsumeException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeConsume);
+            _logger.LogError(ex, "Consume error occurred");
+            return;
+        }
+        catch (KafkaException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
+            _logger.LogError(ex, "Kafka error occurred while consuming");
+            return;
+        }
+
+        if (result?.Message == null)
+            return;
+
+        var startedAt = Stopwatch.GetTimestamp();
+        var outcome = CdcMetrics.OutcomeError;
+        try
+        {
+            // Повторная обработка безопасна: событие идемпотентно,
+            // источник правды о прогрессе — закоммиченные offset'ы.
+            outcome = await ProcessMessageAsync(result, stoppingToken);
+            CommitSafely(result);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to handle message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
+                result.Topic, result.Partition.Value, result.Offset.Value, result.Message.Key);
+            // Offset не коммитим — сообщение будет обработано повторно.
+            // Возвращаем позицию consumer'а назад, чтобы следующее успешное сообщение
+            // не закоммитило offset поверх необработанного.
+            RewindToResult(result);
+        }
+
+        _metrics.RecordMessageProcessed(
+            result.Topic,
+            outcome,
+            Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
+    }
+
+    private async Task ConsumeBatchIterationAsync(CancellationToken stoppingToken)
+    {
+        var batch = new List<ConsumeResult<string, string>>(_batchSize);
+
+        ConsumeResult<string, string>? first;
+        try
+        {
+            first = _consumer.Consume(stoppingToken);
+        }
+        catch (ConsumeException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeConsume);
+            _logger.LogError(ex, "Consume error occurred");
+            return;
+        }
+        catch (KafkaException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
+            _logger.LogError(ex, "Kafka error occurred while consuming");
+            return;
+        }
+
+        if (first?.Message != null)
+            batch.Add(first);
+
+        // Добираем батч до BatchSize, не дольше BatchTimeoutMs после первого сообщения.
+        if (batch.Count > 0)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(_batchTimeoutMs);
+            while (batch.Count < _batchSize && !stoppingToken.IsCancellationRequested)
+            {
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                    break;
+
+                ConsumeResult<string, string>? next;
+                try
+                {
+                    next = _consumer.Consume(remaining);
+                }
+                catch (ConsumeException ex)
+                {
+                    _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeConsume);
+                    _logger.LogError(ex, "Consume error occurred");
+                    break;
+                }
+                catch (KafkaException ex)
+                {
+                    _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
+                    _logger.LogError(ex, "Kafka error occurred while consuming");
+                    break;
+                }
+
+                if (next?.Message == null)
+                    break;
+
+                batch.Add(next);
+            }
+        }
+
+        if (batch.Count == 0)
+            return;
+
+        await ProcessBatchAsync(batch, stoppingToken);
+    }
+
+    private async Task ProcessBatchAsync(List<ConsumeResult<string, string>> batch, CancellationToken cancellationToken)
+    {
+        var items = new List<BatchItem>(batch.Count);
+        foreach (var result in batch)
+        {
+            var item = new BatchItem(result);
+            PrepareBatchItem(item);
+            items.Add(item);
+        }
+
+        // Батчевый поиск aggregateId: один connection/transaction/NpgsqlBatch на весь батч.
+        var lookupItems = new List<BatchItem>();
+        var lookupRequests = new List<RelationsLookupRequest>();
+        foreach (var item in items)
+        {
+            if (!item.NeedsLookup)
+                continue;
+
+            lookupItems.Add(item);
+            lookupRequests.Add(new RelationsLookupRequest(item.Message!.Entity, item.CurrentRow!));
+        }
+
+        if (lookupRequests.Count > 0)
+        {
+            IReadOnlyList<object?> foundIds;
+            try
+            {
+                foundIds = await _relationsLookup.LookupIdsAsync(lookupRequests, _aggregateIdColumn, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "Batch lookup failed for {Count} messages; rewinding batch without commit",
+                    lookupRequests.Count);
+                RewindUnprocessed(items, 0);
+                await DelayAfterBatchFailureAsync(cancellationToken);
+                return;
+            }
+
+            if (foundIds == null || foundIds.Count != lookupRequests.Count)
+            {
+                _logger.LogError(
+                    "Batch lookup returned {Actual} results for {Expected} requests; rewinding batch without commit",
+                    foundIds?.Count ?? 0, lookupRequests.Count);
+                RewindUnprocessed(items, 0);
+                await DelayAfterBatchFailureAsync(cancellationToken);
+                return;
+            }
+
+            for (var i = 0; i < lookupItems.Count; i++)
+                lookupItems[i].AggregateId = foundIds[i];
+        }
+
+        var handledCount = 0;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var itemStartedAt = Stopwatch.GetTimestamp();
+            string outcome;
+            try
+            {
+                outcome = await ProcessBatchItemAsync(item, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // При остановке коммитим уже успешно обработанный префикс батча.
+                CommitBatchSafely(items, handledCount);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "Failed to handle message in batch: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
+                    item.Result.Topic, item.Result.Partition.Value, item.Result.Offset.Value, item.Result.Message.Key);
+
+                _metrics.RecordMessageProcessed(
+                    item.Result.Topic,
+                    CdcMetrics.OutcomeError,
+                    Stopwatch.GetElapsedTime(itemStartedAt).TotalSeconds);
+
+                // Коммитим только успешный префикс; упавшее и последующие сообщения
+                // возвращаем consumer'у для повторного чтения.
+                CommitBatchSafely(items, handledCount);
+                RewindUnprocessed(items, i);
+                await DelayAfterBatchFailureAsync(cancellationToken);
+                return;
+            }
+
+            handledCount = i + 1;
+            _metrics.RecordMessageProcessed(
+                item.Result.Topic,
+                outcome,
+                Stopwatch.GetElapsedTime(itemStartedAt).TotalSeconds);
+        }
+
+        CommitBatchSafely(items, handledCount);
+    }
+
+    /// <summary>
+    /// Разбирает сообщение батча до SQL-lookup: десериализация, проверка конфигурации и строки.
+    /// Терминальные исходы (DLQ за десериализацию, skipped) сохраняются в <see cref="BatchItem"/>.
+    /// </summary>
+    private void PrepareBatchItem(BatchItem item)
+    {
+        var result = item.Result;
+        var message = result.Message;
+
+        try
+        {
+            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
+            if (cdcMessage == null)
+            {
+                _logger.LogWarning(
+                    "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
+                    result.Topic, result.Partition.Value, result.Offset.Value);
+                item.Outcome = CdcMetrics.OutcomeDlq;
+                item.DlqError = "Failed to deserialize CDC message";
+                item.DlqReason = CdcMetrics.DlqReasonDeserialization;
+                return;
+            }
+
+            if (!_relationsLookup.IsConfigured(cdcMessage.Entity))
+            {
+                _logger.LogDebug(
+                    "Skipping entity not configured in relations: entity={Entity}, op={Op}",
+                    cdcMessage.Entity, cdcMessage.Op);
+                item.Outcome = CdcMetrics.OutcomeSkipped;
+                return;
+            }
+
+            // Находим целевую строку: After для INSERT/UPDATE, Before/Key для DELETE
+            var currentRow = cdcMessage.After ?? cdcMessage.Before ?? cdcMessage.Key;
+            if (currentRow == null || currentRow.Count == 0)
+            {
+                _logger.LogWarning("No row data in CDC message for entity={Entity}, op={Op}",
+                    cdcMessage.Entity, cdcMessage.Op);
+                item.Outcome = CdcMetrics.OutcomeSkipped;
+                return;
+            }
+
+            item.Message = cdcMessage;
+            item.CurrentRow = currentRow;
+            item.NeedsLookup = true;
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex,
+                "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
+                result.Topic, result.Partition.Value, result.Offset.Value);
+            item.Outcome = CdcMetrics.OutcomeDlq;
+            item.DlqError = $"Deserialization failed: {ex.Message}";
+            item.DlqReason = CdcMetrics.DlqReasonDeserialization;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to process message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
+                result.Topic, result.Partition.Value, result.Offset.Value, message.Key);
+            item.Outcome = CdcMetrics.OutcomeDlq;
+            item.DlqError = ex.Message;
+            item.DlqReason = CdcMetrics.DlqReasonProcessing;
+        }
+    }
+
+    /// <summary>
+    /// Обрабатывает один элемент батча: отправляет в DLQ (терминальные исходы / ошибки)
+    /// или публикует событие агрегата.
+    /// </summary>
+    private async Task<string> ProcessBatchItemAsync(BatchItem item, CancellationToken cancellationToken)
+    {
+        if (!item.NeedsLookup)
+        {
+            if (item.Outcome == CdcMetrics.OutcomeDlq)
+            {
+                await PublishToDlqAsync(
+                    item.Result,
+                    item.DlqError ?? "Failed to process message",
+                    item.DlqReason ?? CdcMetrics.DlqReasonProcessing,
+                    cancellationToken);
+                return CdcMetrics.OutcomeDlq;
+            }
+
+            return item.Outcome ?? CdcMetrics.OutcomeSkipped;
+        }
+
+        var normalizedId = NormalizeAggregateId(item.AggregateId);
+        if (normalizedId == null)
+        {
+            _logger.LogWarning(
+                "No {IdColumn} found for entity={Entity}, sending to DLQ",
+                _aggregateIdColumn, item.Message!.Entity);
+            await PublishToDlqAsync(
+                item.Result,
+                $"No {_aggregateIdColumn} found for entity={item.Message!.Entity}",
+                CdcMetrics.DlqReasonMissingAggregateId,
+                cancellationToken);
+            return CdcMetrics.OutcomeDlq;
+        }
+
+        try
+        {
+            // Публикуем событие агрегата
+            var aggregateEvent = new AggregateEvent
+            {
+                AggregateType = _aggregateType,
+                AggregateId = normalizedId,
+                EventType = item.Message!.Op,
+                SourceEntity = item.Message.Entity,
+                SourceOp = item.Message.Op,
+                Data = item.CurrentRow!.ToDictionary(kvp => kvp.Key, kvp => kvp.Value?.Value),
+                TsMs = item.Message.TsMs
+            };
+
+            await _eventPublisher.PublishAsync(aggregateEvent, cancellationToken);
+            return CdcMetrics.OutcomeProcessed;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to process message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
+                item.Result.Topic, item.Result.Partition.Value, item.Result.Offset.Value, item.Result.Message.Key);
+            await PublishToDlqAsync(item.Result, ex.Message, CdcMetrics.DlqReasonProcessing, cancellationToken);
+            return CdcMetrics.OutcomeDlq;
         }
     }
 
@@ -295,6 +628,93 @@ public class CdcConsumerService : BackgroundService
     }
 
     /// <summary>
+    /// Коммитит одним вызовом последние успешно обработанные offset'ы по каждой партиции
+    /// (offset + 1 — следующий offset для чтения). Коммитится только префикс батча.
+    /// </summary>
+    private void CommitBatchSafely(IReadOnlyList<BatchItem> items, int handledCount)
+    {
+        if (handledCount <= 0)
+            return;
+
+        var lastOffsets = new Dictionary<TopicPartition, Offset>();
+        for (var i = 0; i < handledCount; i++)
+        {
+            var result = items[i].Result;
+            lastOffsets[result.TopicPartition] = result.Offset;
+        }
+
+        var offsetsToCommit = new List<TopicPartitionOffset>(lastOffsets.Count);
+        foreach (var (topicPartition, offset) in lastOffsets)
+            offsetsToCommit.Add(new TopicPartitionOffset(topicPartition, new Offset(offset.Value + 1)));
+
+        try
+        {
+            _consumer.Commit(offsetsToCommit);
+        }
+        catch (KafkaException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeCommit);
+            _logger.LogError(ex,
+                "Failed to commit batch offsets: count={Count}, partitions={Partitions}",
+                offsetsToCommit.Count,
+                string.Join(", ", offsetsToCommit.Select(o => $"{o.Topic}[{o.Partition.Value}]@{o.Offset.Value}")));
+        }
+    }
+
+    /// <summary>
+    /// Возвращает позицию consumer'а по каждой партиции к первому необработанному сообщению,
+    /// чтобы упавшее и последующие сообщения батча были перечитаны и не потерялись.
+    /// </summary>
+    private void RewindUnprocessed(IReadOnlyList<BatchItem> items, int startIndex)
+    {
+        var firstOffsets = new Dictionary<TopicPartition, Offset>();
+        for (var i = startIndex; i < items.Count; i++)
+        {
+            var result = items[i].Result;
+            var topicPartition = result.TopicPartition;
+            if (!firstOffsets.TryGetValue(topicPartition, out var existing) || result.Offset.Value < existing.Value)
+                firstOffsets[topicPartition] = result.Offset;
+        }
+
+        foreach (var (topicPartition, offset) in firstOffsets)
+        {
+            try
+            {
+                _consumer.Seek(new TopicPartitionOffset(topicPartition, offset));
+            }
+            catch (KafkaException ex)
+            {
+                _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
+                _logger.LogError(ex,
+                    "Failed to rewind partition to unprocessed offset: topic={Topic}, partition={Partition}, offset={Offset}; stopping to avoid message loss",
+                    topicPartition.Topic, topicPartition.Partition.Value, offset.Value);
+                // Не можем гарантировать повторное чтение — останавливаем сервис,
+                // при перезапуске сообщения будут прочитаны с закоммиченного offset'а.
+                throw;
+            }
+        }
+    }
+
+    private void RewindToResult(ConsumeResult<string, string> result)
+    {
+        try
+        {
+            _consumer.Seek(new TopicPartitionOffset(result.TopicPartition, result.Offset));
+        }
+        catch (KafkaException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
+            _logger.LogError(ex,
+                "Failed to rewind partition to failed message offset: topic={Topic}, partition={Partition}, offset={Offset}; stopping to avoid message loss",
+                result.Topic, result.Partition.Value, result.Offset.Value);
+            throw;
+        }
+    }
+
+    private static Task DelayAfterBatchFailureAsync(CancellationToken cancellationToken)
+        => Task.Delay(BatchFailureBackoff, cancellationToken);
+
+    /// <summary>
     /// Приводит ID агрегата к стабильному типу: целочисленные значения (включая строковые "123"
     /// из pgoutput) становятся long; прочие значения возвращаются как есть.
     /// </summary>
@@ -364,5 +784,32 @@ public class CdcConsumerService : BackgroundService
                 logger.LogInformation("Partitions assigned: {Partitions}", string.Join(", ", partitions));
             })
             .Build();
+    }
+
+    /// <summary>
+    /// Элемент батча: результат Kafka и промежуточное состояние обработки.
+    /// </summary>
+    private sealed class BatchItem
+    {
+        public BatchItem(ConsumeResult<string, string> result)
+        {
+            Result = result;
+        }
+
+        public ConsumeResult<string, string> Result { get; }
+
+        public CdcMessage? Message { get; set; }
+
+        public Dictionary<string, CdcField>? CurrentRow { get; set; }
+
+        public bool NeedsLookup { get; set; }
+
+        public object? AggregateId { get; set; }
+
+        public string? Outcome { get; set; }
+
+        public string? DlqError { get; set; }
+
+        public string? DlqReason { get; set; }
     }
 }

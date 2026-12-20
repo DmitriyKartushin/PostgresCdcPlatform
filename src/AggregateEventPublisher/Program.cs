@@ -138,7 +138,9 @@ try
             aggregateSettings.Type,
             aggregateSettings.IdColumn,
             logger,
-            metrics);
+            metrics,
+            settings.BatchSize,
+            settings.BatchTimeoutMs);
     });
 
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());
@@ -184,6 +186,12 @@ static string? ValidateKafkaSettings(KafkaSettings settings)
 
     if (string.IsNullOrWhiteSpace(settings.DlqTopic))
         return "AggregateEventPublisher:Kafka:DlqTopic must not be empty";
+
+    if (settings.BatchSize < 0 || settings.BatchSize > 10000)
+        return "AggregateEventPublisher:Kafka:BatchSize must be between 0 and 10000 (0 or 1 disables batching)";
+
+    if (settings.BatchTimeoutMs < 0)
+        return "AggregateEventPublisher:Kafka:BatchTimeoutMs must not be negative";
 
     return null;
 }
