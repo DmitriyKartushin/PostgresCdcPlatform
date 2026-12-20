@@ -159,9 +159,9 @@ public class CdcConsumerService : BackgroundService
             }
 
             _logger.LogDebug(
-                "Consumed CDC message: product={Product}, entity={Entity}, op={Op}, afterCount={AfterCount}, keyCount={KeyCount}",
+                "Consumed CDC message: product={Product}, entity={Entity}, op={Op}, beforeCount={BeforeCount}, afterCount={AfterCount}, keyCount={KeyCount}",
                 cdcMessage.Product, cdcMessage.Entity, cdcMessage.Op,
-                cdcMessage.After?.Count ?? 0, cdcMessage.Key.Count);
+                cdcMessage.Before?.Count ?? 0, cdcMessage.After?.Count ?? 0, cdcMessage.Key.Count);
 
             var written = await _integrationWriter.WriteAsync(cdcMessage, cancellationToken);
             return written ? CdcMetrics.OutcomeProcessed : CdcMetrics.OutcomeSkipped;

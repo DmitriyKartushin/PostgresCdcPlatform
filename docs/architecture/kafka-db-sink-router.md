@@ -75,7 +75,7 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 
 - Если для `INSERT`/`UPDATE` нет данных строки (`After` и `Before` пусты) — сообщение пропускается с warning.
 - Схема берётся из `Product`, таблица — из `Entity` (в JSON — `entity`).
-- После успешного применения логируется `CDC synced: product=... entity=... key=... op=...`.
+- После успешного применения логируется `CDC synced: product=... entity=... key=... op=... before={...} after={...}` — значения полей строки до (`before`) и после (`after`) изменения в компактном JSON (без типов; отсутствующая строка — `null`). При `REPLICA IDENTITY = default` (PK) PostgreSQL не присылает `before` для `UPDATE`/`DELETE`, поэтому там будет `before=null`; для получения `before` включите `REPLICA IDENTITY FULL` на таблице (`ALTER TABLE prime.<table> REPLICA IDENTITY FULL;`).
 
 ### IntegrationRepository (MSSQL, `Provider=Mssql`)
 
@@ -234,13 +234,13 @@ src/KafkaDbSinkRouter/
 
 ## Тестирование
 
-Unit-тесты проекта `KafkaDbSinkRouter.Tests` (120 тестов):
+Unit-тесты проекта `KafkaDbSinkRouter.Tests` (124 теста):
 
 | Файл | Описание |
 |------|----------|
 | [`IntegrationRepositoryTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationRepositoryTests.cs) | Валидация идентификаторов, генерация SQL (MSSQL), `ConvertFieldValue`, обработка ключей и ошибок |
 | [`PostgresIntegrationRepositoryTests.cs`](../../tests/KafkaDbSinkRouter.Tests/PostgresIntegrationRepositoryTests.cs) | SQL-диалект PostgreSQL (кавычки, `ON CONFLICT ... DO NOTHING`), составной ключ, валидация, конвертация значений |
-| [`IntegrationWriterTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationWriterTests.cs) | Маршрутизация `INSERT`/`UPDATE`/`DELETE`, пропуск пустых данных, логирование |
+| [`IntegrationWriterTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationWriterTests.cs) | Маршрутизация `INSERT`/`UPDATE`/`DELETE`, пропуск пустых данных, логирование (включая `before`/`after`) |
 | [`PgTypeMappingTests.cs`](../../tests/KafkaDbSinkRouter.Tests/PgTypeMappingTests.cs) | `PostgresTimestampParser`: `IsDateTimeType`, `TryParse`, `Normalize` |
 
 Сквозная проверка Postgres-провайдера: `integration-postgres` + `integration-postgres-init` в `docker-compose.yml`, запуск `KafkaDbSinkRouter` с `Provider=Postgres` и отдельной consumer group (например, `Kafka__GroupId=kafka-db-sink-router-pg`) от хоста или из контейнера — детали в [`docs/testing/e2e-tests.md`](../testing/e2e-tests.md).

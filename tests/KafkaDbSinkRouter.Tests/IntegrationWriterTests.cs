@@ -383,4 +383,106 @@ public class IntegrationWriterTests
         mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
         mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    [Fact]
+    public async Task WriteAsync_Update_ShouldLogBeforeAndAfterFields()
+    {
+        // Arrange
+        var mockRepository = new Mock<IIntegrationRepository>();
+        var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
+        var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object, CreateMetrics());
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "UPDATE",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            Before = new Dictionary<string, CdcField>
+            {
+                { "contract_id", new CdcField { Value = 123 } },
+                { "status", new CdcField { Value = "pending" } }
+            },
+            After = new Dictionary<string, CdcField>
+            {
+                { "contract_id", new CdcField { Value = 123 } },
+                { "status", new CdcField { Value = "active" } }
+            }
+        };
+
+        // Act
+        await writer.WriteAsync(message);
+
+        // Assert
+        loggerMock.Verify(
+            l => l.Log(
+                Microsoft.Extensions.Logging.LogLevel.Information,
+                It.IsAny<Microsoft.Extensions.Logging.EventId>(),
+                It.Is<It.IsAnyType>((v, _) =>
+                    v.ToString()!.Contains("CDC synced:") &&
+                    v.ToString()!.Contains("before={\"contract_id\":123,\"status\":\"pending\"}") &&
+                    v.ToString()!.Contains("after={\"contract_id\":123,\"status\":\"active\"}")),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task WriteAsync_Insert_ShouldLogNullBeforeAndAfterFields()
+    {
+        // Arrange
+        var mockRepository = new Mock<IIntegrationRepository>();
+        var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
+        var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object, CreateMetrics());
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "INSERT",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            After = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } }
+        };
+
+        // Act
+        await writer.WriteAsync(message);
+
+        // Assert
+        loggerMock.Verify(
+            l => l.Log(
+                Microsoft.Extensions.Logging.LogLevel.Information,
+                It.IsAny<Microsoft.Extensions.Logging.EventId>(),
+                It.Is<It.IsAnyType>((v, _) =>
+                    v.ToString()!.Contains("before=null") &&
+                    v.ToString()!.Contains("after={\"contract_id\":123}")),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public void FormatRowForLog_WithoutRow_ReturnsNullLiteral()
+    {
+        // Act & Assert
+        Assert.Equal("null", IntegrationWriter.FormatRowForLog(null));
+        Assert.Equal("{}", IntegrationWriter.FormatRowForLog(new Dictionary<string, CdcField>()));
+    }
+
+    [Fact]
+    public void FormatRowForLog_WithFields_ReturnsCompactJsonOfValues()
+    {
+        // Arrange
+        var row = new Dictionary<string, CdcField>
+        {
+            { "contract_id", new CdcField { Value = 123L, Type = "bigint" } },
+            { "status", new CdcField { Value = "active", Type = "character varying" } },
+            { "notes", new CdcField { Value = null, Type = "text" } }
+        };
+
+        // Act
+        var formatted = IntegrationWriter.FormatRowForLog(row);
+
+        // Assert
+        Assert.Equal("{\"contract_id\":123,\"status\":\"active\",\"notes\":null}", formatted);
+    }
 }

@@ -122,7 +122,7 @@ docker exec integration-postgres psql -U integration_user -d integration_db \
   -c "SELECT contract_id, product_code, status FROM prime.contracts ORDER BY contract_id;"
 ```
 
-Ожидаемый результат прогона `e2e-test.ps1` при работающем Postgres-sink: INSERT/UPDATE/DELETE договора синхронизируются в `integration-postgres` так же, как в MSSQL (в логах sink — `CDC synced: product=prime entity=contracts key=contract_id=... op=...`); записи серии `E2E_*` в конце удаляются и из PostgreSQL-цели через CDC.
+Ожидаемый результат прогона `e2e-test.ps1` при работающем Postgres-sink: INSERT/UPDATE/DELETE договора синхронизируются в `integration-postgres` так же, как в MSSQL (в логах sink — `CDC synced: product=prime entity=contracts key=contract_id=... op=... before={...} after={...}`); записи серии `E2E_*` в конце удаляются и из PostgreSQL-цели через CDC.
 
 ## Проверка метрик и логов после прогона
 
@@ -152,7 +152,7 @@ curl -s "http://localhost:3100/loki/api/v1/label/service/values"
 | `aggregate-event-publisher` | `cdc_events_published_total` | `aggregate_type="contract"`: INSERT +3, UPDATE +1, DELETE +3 |
 | kafka-exporter | `kafka_consumergroup_lag` | возвращается к 0 для `kafka-db-sink-router` и `aggregate-event-publisher` |
 
-В Loki при этом появляются многострочные записи с метками `project="postgrescdcplatform"`, `service`, `container`, `level="info"` (например, `CDC synced: product=prime entity=contracts ...` от sink). Предупреждений и ошибок при штатном прогоне нет — запрос `{project="postgrescdcplatform", level=~"warn|fail|crit"}` возвращает пусто.
+В Loki при этом появляются многострочные записи с метками `project="postgrescdcplatform"`, `service`, `container`, `level="info"` (например, `CDC synced: product=prime entity=contracts ... before={...} after={...}` от sink). Предупреждений и ошибок при штатном прогоне нет — запрос `{project="postgrescdcplatform", level=~"warn|fail|crit"}` возвращает пусто.
 
 Подробнее о метриках и логах: [docs/architecture/observability.md](../architecture/observability.md).
 

@@ -237,7 +237,7 @@ tests/IntegrationTests/
 |------------|--------|-------|---------------|
 | **Unit** | `PrimeCdcRouter.Tests` | 47 | Маппинг таблиц и строк pgoutput, сериализация, Kafka publisher |
 | **Unit** | `AggregateEventPublisher.Tests` | 80 | Relations lookup (`IsConfigured`, `LookupIdsAsync`, `BuildSql`), consumer (DLQ/commit, пропуск неконфигурируемых таблиц, батчевый режим), event publishing |
-| **Unit** | `KafkaDbSinkRouter.Tests` | 120 | Integration writer, repository, конвертация типов |
+| **Unit** | `KafkaDbSinkRouter.Tests` | 124 | Integration writer (логирование `before`/`after`), repository, конвертация типов |
 | **Integration** | `IntegrationTests` | 5 | Взаимодействие с реальными Docker-контейнерами PostgreSQL и Kafka |
 
 ---

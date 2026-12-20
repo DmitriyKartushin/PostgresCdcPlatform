@@ -417,7 +417,7 @@ docker compose logs -f
 | Сервис | Сообщения |
 |--------|-----------|
 | `prime-cdc-router` | `Starting WAL reader (pgoutput)...`, `CDC INSERT/UPDATE/DELETE prime.{table} → prime.cdc`, `Published CDC message to prime.cdc: table=..., op=..., partition=[..], offset=...` |
-| `kafka-db-sink-router` | `CDC synced: product=prime entity=... key=... op=...` |
+| `kafka-db-sink-router` | `CDC synced: product=prime entity=... key=... op=... before={...} after={...}` (значения полей до/после изменения в JSON) |
 | `aggregate-event-publisher` | `Published aggregate event: aggregateType=contract, aggregateId=..., eventType=..., partition=[..], offset=...` |
 
 Уровни логирования заданы в `appsettings.json` сервисов: `Default: Information` и `Debug` для `PrimeCdcRouter.WAL.WalReader`, `PrimeCdcRouter.Kafka.KafkaPublisher`, `AggregateEventPublisher.EventPublisher`. Ошибки и предупреждения (`warn:`/`fail:`) видны в тех же логах.
@@ -469,15 +469,15 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **247 unit-тестов** в 3 проектах и **5 интеграционных тестов**.
+Платформа имеет полное покрытие тестами — **251 unit-тест** в 3 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (247 тестов, все проходят)
+## Unit тесты (251 тест, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
 | [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 47 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher, наблюдаемость (`CdcMetrics`, `MetricsServerHost`) |
 | [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 80 | Consumer (DLQ, ручной коммит, пропуск неконфигурируемых таблиц, батчевый режим: батчевый lookup, коммит префикса, `Seek` при сбое, отключение батчей, `NormalizeAggregateId`), relations lookup (`IsConfigured`, `LookupIdsAsync`, `BuildSql`, конвертация типов), event publishing |
-| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 120 | Integration writer, repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
+| [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 124 | Integration writer (включая логирование `before`/`after`), repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
 
 ## Integration тесты (5 тестов)
 

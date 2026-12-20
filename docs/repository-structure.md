@@ -122,7 +122,7 @@ PostgresCdcPlatform/
 │   │   ├── EventPublisherTests.cs
 │   │   ├── RelationsLookupTests.cs
 │   │   └── TestLogger.cs
-│   ├── KafkaDbSinkRouter.Tests/       # 120 unit тестов
+│   ├── KafkaDbSinkRouter.Tests/       # 124 unit теста
 │   │   ├── IntegrationRepositoryTests.cs
 │   │   ├── PostgresIntegrationRepositoryTests.cs
 │   │   ├── IntegrationWriterTests.cs

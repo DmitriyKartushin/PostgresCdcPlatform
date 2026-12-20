@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using KafkaDbSinkRouter.Repositories;
 using Shared;
 using Shared.Observability;
@@ -10,6 +12,12 @@ namespace KafkaDbSinkRouter.Writers;
 /// </summary>
 public class IntegrationWriter
 {
+    private static readonly JsonSerializerOptions LogJsonOptions = new()
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private readonly IIntegrationRepository _repository;
     private readonly ILogger<IntegrationWriter> _logger;
     private readonly CdcMetrics _metrics;
@@ -108,10 +116,28 @@ public class IntegrationWriter
         var entityKey = string.Join(",", message.Key.Select(kvp => $"{kvp.Key}={kvp.Value?.Value}"));
 
         _logger.LogInformation(
-            "CDC synced: product={Product} entity={Entity} key={EntityKey} op={Op}",
+            "CDC synced: product={Product} entity={Entity} key={EntityKey} op={Op} before={Before} after={After}",
             message.Product,
             message.Entity,
             entityKey,
-            message.Op);
+            message.Op,
+            FormatRowForLog(message.Before),
+            FormatRowForLog(message.After));
+    }
+
+    /// <summary>
+    /// Форматирует строку CDC-полей (before/after) для лога: компактный JSON «колонка → значение».
+    /// Отсутствующая строка (<c>null</c>) записывается как <c>null</c>.
+    /// </summary>
+    internal static string FormatRowForLog(Dictionary<string, CdcField>? row)
+    {
+        if (row == null)
+            return "null";
+
+        var values = new Dictionary<string, object?>(row.Count, StringComparer.Ordinal);
+        foreach (var (column, field) in row)
+            values[column] = field?.Value;
+
+        return JsonSerializer.Serialize(values, LogJsonOptions);
     }
 }
