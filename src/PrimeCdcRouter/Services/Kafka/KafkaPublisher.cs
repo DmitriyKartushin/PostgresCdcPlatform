@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using Confluent.Kafka;
 using PrimeCdcRouter.Serialization;
 using Shared;
+using Shared.Observability;
 
 namespace PrimeCdcRouter.Kafka;
 
@@ -11,21 +13,27 @@ public class KafkaPublisher : IDisposable
 {
     private readonly IProducer<string, string> _producer;
     private readonly ILogger<KafkaPublisher> _logger;
+    private readonly CdcMetrics _metrics;
 
     /// <summary>
     /// Создаёт публикатор с идемпотентным Kafka-продюсером.
     /// </summary>
     /// <param name="bootstrapServers">Адреса брокеров Kafka.</param>
     /// <param name="logger">Логгер.</param>
-    public KafkaPublisher(string bootstrapServers, ILogger<KafkaPublisher> logger)
-        : this(CreateProducer(bootstrapServers, logger), logger)
+    /// <param name="metrics">Метрики сервиса.</param>
+    public KafkaPublisher(string bootstrapServers, ILogger<KafkaPublisher> logger, CdcMetrics metrics)
+        : this(CreateProducer(bootstrapServers, logger), logger, metrics)
     {
     }
 
-    internal KafkaPublisher(IProducer<string, string> producer, ILogger<KafkaPublisher> logger)
+    internal KafkaPublisher(
+        IProducer<string, string> producer,
+        ILogger<KafkaPublisher> logger,
+        CdcMetrics metrics)
     {
         _producer = producer ?? throw new ArgumentNullException(nameof(producer));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
         _logger.LogInformation("Kafka publisher initialized");
     }
 
@@ -52,9 +60,15 @@ public class KafkaPublisher : IDisposable
 
         foreach (var topic in topics)
         {
+            var startedAt = Stopwatch.GetTimestamp();
+
             try
             {
                 var result = await _producer.ProduceAsync(topic, kafkaMessage, cancellationToken);
+                _metrics.RecordWalEvent(
+                    message.Op,
+                    result.Topic,
+                    Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
 
                 _logger.LogDebug(
                     "Published CDC message to {Topic}: table={Table}, op={Op}, partition={Partition}, offset={Offset}",
@@ -62,6 +76,7 @@ public class KafkaPublisher : IDisposable
             }
             catch (ProduceException<string, string> ex)
             {
+                _metrics.RecordPublishFailed(topic);
                 _logger.LogError(ex, "Failed to publish CDC message to {Topic}: table={Table}, op={Op}",
                     topic, message.Table, message.Op);
                 throw;

@@ -4,6 +4,7 @@ using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Shared;
+using Shared.Observability;
 
 namespace AggregateEventPublisher.Tests;
 
@@ -363,7 +364,7 @@ public class CdcConsumerServiceTests
                 new Mock<IConsumer<string, string>>().Object, new List<string>(),
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
                 _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
-                DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object));
+                DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics()));
 
         // Assert
         Assert.Contains("Topics", ex.Message);
@@ -378,7 +379,7 @@ public class CdcConsumerServiceTests
                 new Mock<IConsumer<string, string>>().Object, null!,
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
                 _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
-                DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object));
+                DefaultAggregateType, DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics()));
     }
 
     [Fact]
@@ -390,7 +391,7 @@ public class CdcConsumerServiceTests
                 new Mock<IConsumer<string, string>>().Object, new List<string> { "prime.cdc" },
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
                 _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
-                "", DefaultAggregateIdColumn, _loggerMock.Object));
+                "", DefaultAggregateIdColumn, _loggerMock.Object, CreateMetrics()));
 
         // Assert
         Assert.Contains("Aggregate type", ex.Message);
@@ -405,7 +406,7 @@ public class CdcConsumerServiceTests
                 new Mock<IConsumer<string, string>>().Object, new List<string> { "prime.cdc" },
                 _relationsLookupMock.Object, _eventPublisherMock.Object,
                 _deduplicationStoreMock.Object, _deadLetterPublisherMock.Object,
-                DefaultAggregateType, "", _loggerMock.Object));
+                DefaultAggregateType, "", _loggerMock.Object, CreateMetrics()));
 
         // Assert
         Assert.Contains("Aggregate ID column", ex.Message);
@@ -471,6 +472,8 @@ public class CdcConsumerServiceTests
 
     // ===== Helpers =====
 
+    private static CdcMetrics CreateMetrics() => new("aggregate-event-publisher");
+
     private CdcConsumerService CreateService(IConsumer<string, string> consumer)
     {
         return new CdcConsumerService(
@@ -482,7 +485,8 @@ public class CdcConsumerServiceTests
             _deadLetterPublisherMock.Object,
             DefaultAggregateType,
             DefaultAggregateIdColumn,
-            _loggerMock.Object);
+            _loggerMock.Object,
+            CreateMetrics());
     }
 
     private static async Task RunServiceAsync(CdcConsumerService service)

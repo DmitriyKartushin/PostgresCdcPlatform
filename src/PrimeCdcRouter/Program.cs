@@ -3,6 +3,7 @@ using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
 using PrimeCdcRouter.Mapping;
 using PrimeCdcRouter.WAL;
+using Shared.Observability;
 
 try
 {
@@ -30,13 +31,15 @@ try
     }
 
     builder.Services.AddSingleton(cdcSettings);
+    builder.Services.AddSingleton(new CdcMetrics("prime-cdc-router"));
 
     builder.Services.AddSingleton<KafkaPublisher>(sp =>
     {
         var settings = sp.GetRequiredService<CdcSettings>();
         var logger = sp.GetRequiredService<ILogger<KafkaPublisher>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
 
-        return new KafkaPublisher(settings.Kafka.BootstrapServers, logger);
+        return new KafkaPublisher(settings.Kafka.BootstrapServers, logger, metrics);
     });
 
     builder.Services.AddSingleton<MappingResolver>(sp =>
@@ -56,19 +59,37 @@ try
         var publisher = sp.GetRequiredService<KafkaPublisher>();
         var resolver = sp.GetRequiredService<MappingResolver>();
         var logger = sp.GetRequiredService<ILogger<WalReader>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
 
         return new WalReader(
             settings.ConnectionStrings.Postgres,
             settings.Replication,
             publisher,
             logger,
-            resolver);
+            resolver,
+            metrics);
     });
 
     builder.Services.AddHostedService<CdcRouterHostedService>();
 
     var host = builder.Build();
-    await host.RunAsync();
+
+    var startupLogger = host.Services.GetRequiredService<ILoggerFactory>()
+        .CreateLogger("PrimeCdcRouter.Startup");
+
+    var metricsPort = MetricsServerHost.ResolvePort(
+        builder.Configuration[MetricsServerHost.PortConfigurationKey],
+        startupLogger);
+    var metricsServer = MetricsServerHost.Start(metricsPort, startupLogger);
+
+    try
+    {
+        await host.RunAsync();
+    }
+    finally
+    {
+        metricsServer?.Dispose();
+    }
 }
 catch (Exception ex)
 {

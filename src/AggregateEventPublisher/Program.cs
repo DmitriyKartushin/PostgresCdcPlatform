@@ -1,6 +1,7 @@
 using AggregateEventPublisher;
 using AggregateEventPublisher.Config;
 using Shared;
+using Shared.Observability;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -87,6 +88,7 @@ try
 
     // Register services
     builder.Services.AddSingleton(kafkaSettings);
+    builder.Services.AddSingleton(new CdcMetrics("aggregate-event-publisher"));
 
     builder.Services.AddSingleton<IRelationsLookup>(sp =>
     {
@@ -98,10 +100,12 @@ try
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
         var logger = sp.GetRequiredService<ILogger<EventPublisher>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
         return new EventPublisher(
             settings.BootstrapServers,
             settings.OutputTopic,
-            logger);
+            logger,
+            metrics);
     });
 
     builder.Services.AddSingleton<IDeduplicationStore>(sp =>
@@ -114,10 +118,12 @@ try
     {
         var settings = sp.GetRequiredService<KafkaSettings>();
         var logger = sp.GetRequiredService<ILogger<KafkaDeadLetterPublisher>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
         return new KafkaDeadLetterPublisher(
             settings.BootstrapServers,
             settings.DlqTopic,
-            logger);
+            logger,
+            metrics);
     });
 
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
@@ -128,6 +134,7 @@ try
         var deduplicationStore = sp.GetRequiredService<IDeduplicationStore>();
         var deadLetterPublisher = sp.GetRequiredService<IDeadLetterPublisher>();
         var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
         return new CdcConsumerService(
             settings.BootstrapServers,
             settings.GroupId,
@@ -138,13 +145,30 @@ try
             deadLetterPublisher,
             aggregateSettings.Type,
             aggregateSettings.IdColumn,
-            logger);
+            logger,
+            metrics);
     });
 
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());
 
     var host = builder.Build();
-    await host.RunAsync();
+
+    var startupLogger = host.Services.GetRequiredService<ILoggerFactory>()
+        .CreateLogger("AggregateEventPublisher.Startup");
+
+    var metricsPort = MetricsServerHost.ResolvePort(
+        builder.Configuration[MetricsServerHost.PortConfigurationKey],
+        startupLogger);
+    var metricsServer = MetricsServerHost.Start(metricsPort, startupLogger);
+
+    try
+    {
+        await host.RunAsync();
+    }
+    finally
+    {
+        metricsServer?.Dispose();
+    }
 }
 catch (Exception ex)
 {

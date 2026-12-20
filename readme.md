@@ -16,12 +16,14 @@
 13. Integration Database
 14. Запуск и логи
 15. Тестирование
+16. Наблюдаемость (метрики и логи)
 
 👉 Подробная структура репозитория: [docs/repository-structure.md](docs/repository-structure.md)
 👉 Формат CDC-сообщений: [docs/architecture/cdc-message-format.md](docs/architecture/cdc-message-format.md)
 👉 Relations Lookup (SQL JOIN): [docs/architecture/relations-lookup.md](docs/architecture/relations-lookup.md)
 👉 AggregateEventPublisher: [docs/architecture/aggregate-event-publisher.md](docs/architecture/aggregate-event-publisher.md)
 👉 KafkaDbSinkRouter: [docs/architecture/kafka-db-sink-router.md](docs/architecture/kafka-db-sink-router.md)
+👉 Наблюдаемость (метрики и логи): [docs/architecture/observability.md](docs/architecture/observability.md)
 👉 Команды проверки БД: [docs/operations/prime-db-commands.md](docs/operations/prime-db-commands.md)
 
 ---
@@ -407,6 +409,8 @@ docker compose logs -f aggregate-event-publisher
 docker compose logs -f
 ```
 
+> Логи всех контейнеров проекта также собираются в Loki и доступны в Grafana (дашборд «CDC Pipeline» или Explore) — см. раздел [16. Наблюдаемость](#16-наблюдаемость-метрики-и-логи).
+
 Что видно в логах при прохождении CDC-потока:
 
 | Сервис | Сообщения |
@@ -464,13 +468,13 @@ dotnet run
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **216 unit-тестов** в 3 проектах и **5 интеграционных тестов**.
+Платформа имеет полное покрытие тестами — **229 unit-тестов** в 3 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (216 тестов, все проходят)
+## Unit тесты (229 тестов, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
-| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 34 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher |
+| [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 47 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher, наблюдаемость (`CdcMetrics`, `MetricsServerHost`) |
 | [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 62 | Consumer (dedup, DLQ, ручной коммит, `NormalizeAggregateId`), relations lookup (`BuildSql`, конвертация типов), event publishing |
 | [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 120 | Integration writer, repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
 
@@ -501,3 +505,51 @@ dotnet test tests/KafkaDbSinkRouter.Tests/KafkaDbSinkRouter.Tests.csproj
 # Интеграционные тесты (требует Docker)
 dotnet test tests/IntegrationTests/IntegrationTests.csproj
 ```
+
+---
+
+# 16. Наблюдаемость (метрики и логи)
+
+В `docker-compose.yml` проекта поднимается локальный стек наблюдаемости:
+
+| Компонент | URL | Назначение |
+|-----------|-----|------------|
+| Grafana (`13.3.3`) | http://localhost:3000 (`admin` / `admin`) | Дашборд **CDC Pipeline (Postgres → Kafka → Integration DB)** в папке **CDC** |
+| Prometheus (`v3.17.0`) | http://localhost:9090 | Сбор метрик (scrape 15s, retention 7d) |
+| Loki (`3.7.11`) | http://localhost:3100 | Хранение логов (retention 168h) |
+| Alloy (`v1.23.0`) | внутри сети (UI `:12345`) | Сбор Docker-логов проекта → Loki |
+| kafka-exporter (`v1.12.0`) | http://localhost:9308/metrics | Метрики Kafka и consumer lag |
+
+Метрики всех трёх .NET-сервисов (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`) публикуются на `/metrics` (порт `Metrics:Port` / `Metrics__Port`, по умолчанию `9464`) через `prometheus-net`; общая инструментация — в [`src/Shared/Observability/`](src/Shared/Observability/) (`CdcMetrics`, `MetricsServerHost`). В конфигурации compose порт задан переменной `Metrics__Port: "9464"`, наружу порт не публикуется — Prometheus скрейпит сервисы по именам внутри `cdc-network`.
+
+Проверка:
+
+```bash
+# Все цели Prometheus в состоянии up (UI: http://localhost:9090/targets)
+curl -s http://localhost:9090/api/v1/targets
+
+# Метрики сервиса изнутри сети
+docker exec prometheus wget -qO- http://kafka-db-sink-router:9464/metrics
+
+# Метрики kafka-exporter
+curl -s http://localhost:9308/metrics
+
+# Loki: метки (project, service, container, level, ...) и готовность
+curl -s http://localhost:3100/loki/api/v1/labels
+curl -s http://localhost:3100/ready
+```
+
+Ключевые метрики:
+
+- `cdc_consumer_messages_total{service,topic,outcome}` — обработанные сообщения Kafka (`processed`/`dlq`/`skipped`/`duplicate`/`error`);
+- `cdc_message_processing_seconds` — время обработки сообщения (histogram);
+- `cdc_dlq_published_total{service,reason}`, `cdc_dlq_publish_errors_total` — DLQ;
+- `cdc_sink_writes_total{service,entity,op,result}`, `cdc_sink_write_seconds` — запись в Integration DB;
+- `cdc_events_published_total{aggregate_type,event_type}`, `cdc_dedup_skipped_total` — AggregateEventPublisher;
+- `cdc_wal_events_total{service,op,topic}`, `cdc_wal_skipped_total{service,reason,table}`, `cdc_wal_errors_total` — PrimeCdcRouter;
+- `cdc_kafka_publish_errors_total`, `cdc_kafka_consume_errors_total`, `cdc_kafka_publish_seconds` — ошибки и задержки Kafka;
+- встроенные `process_*` / `dotnet_*` / `system_runtime_*` и `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset` от kafka-exporter.
+
+Логи всех контейнеров проекта собираются Alloy (`observability/alloy/config.alloy`): Docker discovery с фильтром по `com.docker.compose.project=postgrescdcplatform`, многострочная склейка записей .NET-логгера и извлечение уровня в метку `level`. В Grafana доступны две панели логов («предупреждения и ошибки» и «логи CDC-сервисов»), а также Explore → Loki.
+
+👉 Полное описание метрик, логов, панелей дашборда и план алертов: [docs/architecture/observability.md](docs/architecture/observability.md)

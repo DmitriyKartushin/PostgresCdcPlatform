@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Confluent.Kafka;
 using Shared;
+using Shared.Observability;
 
 namespace AggregateEventPublisher;
 
@@ -24,6 +26,7 @@ public class CdcConsumerService : BackgroundService
     private readonly IDeduplicationStore _deduplicationStore;
     private readonly IDeadLetterPublisher _deadLetterPublisher;
     private readonly ILogger<CdcConsumerService> _logger;
+    private readonly CdcMetrics _metrics;
     private readonly List<string> _topics;
     private readonly string _aggregateType;
     private readonly string _aggregateIdColumn;
@@ -41,6 +44,7 @@ public class CdcConsumerService : BackgroundService
     /// <param name="aggregateType">Тип агрегата.</param>
     /// <param name="aggregateIdColumn">Колонка ID агрегата.</param>
     /// <param name="logger">Логгер.</param>
+    /// <param name="metrics">Метрики сервиса.</param>
     public CdcConsumerService(
         string bootstrapServers,
         string groupId,
@@ -51,7 +55,8 @@ public class CdcConsumerService : BackgroundService
         IDeadLetterPublisher deadLetterPublisher,
         string aggregateType,
         string aggregateIdColumn,
-        ILogger<CdcConsumerService> logger)
+        ILogger<CdcConsumerService> logger,
+        CdcMetrics metrics)
         : this(
             CreateConsumer(bootstrapServers, groupId, logger),
             topics,
@@ -61,7 +66,8 @@ public class CdcConsumerService : BackgroundService
             deadLetterPublisher,
             aggregateType,
             aggregateIdColumn,
-            logger)
+            logger,
+            metrics)
     {
     }
 
@@ -74,7 +80,8 @@ public class CdcConsumerService : BackgroundService
         IDeadLetterPublisher deadLetterPublisher,
         string aggregateType,
         string aggregateIdColumn,
-        ILogger<CdcConsumerService> logger)
+        ILogger<CdcConsumerService> logger,
+        CdcMetrics metrics)
     {
         _consumer = consumer ?? throw new ArgumentNullException(nameof(consumer));
         ArgumentNullException.ThrowIfNull(relationsLookup);
@@ -82,6 +89,7 @@ public class CdcConsumerService : BackgroundService
         ArgumentNullException.ThrowIfNull(deduplicationStore);
         ArgumentNullException.ThrowIfNull(deadLetterPublisher);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(metrics);
         ArgumentNullException.ThrowIfNull(topics);
         if (topics.Count == 0)
             throw new ArgumentException("Topics collection must not be empty", nameof(topics));
@@ -95,6 +103,7 @@ public class CdcConsumerService : BackgroundService
         _deduplicationStore = deduplicationStore;
         _deadLetterPublisher = deadLetterPublisher;
         _logger = logger;
+        _metrics = metrics;
         _topics = topics;
         _aggregateType = aggregateType;
         _aggregateIdColumn = aggregateIdColumn;
@@ -122,11 +131,13 @@ public class CdcConsumerService : BackgroundService
                 }
                 catch (ConsumeException ex)
                 {
+                    _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeConsume);
                     _logger.LogError(ex, "Consume error occurred");
                     continue;
                 }
                 catch (KafkaException ex)
                 {
+                    _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
                     _logger.LogError(ex, "Kafka error occurred while consuming");
                     continue;
                 }
@@ -134,6 +145,8 @@ public class CdcConsumerService : BackgroundService
                 if (result?.Message == null)
                     continue;
 
+                var startedAt = Stopwatch.GetTimestamp();
+                var outcome = CdcMetrics.OutcomeError;
                 try
                 {
                     var alreadyProcessed = await _deduplicationStore.IsProcessedAsync(
@@ -143,14 +156,17 @@ public class CdcConsumerService : BackgroundService
                         _logger.LogDebug(
                             "Skipping already processed message: topic={Topic}, partition={Partition}, offset={Offset}",
                             result.Topic, result.Partition.Value, result.Offset.Value);
+                        outcome = CdcMetrics.OutcomeDuplicate;
+                        _metrics.RecordDedupSkipped(result.Topic);
                         CommitSafely(result);
-                        continue;
                     }
-
-                    await ProcessMessageAsync(result, stoppingToken);
-                    await _deduplicationStore.MarkProcessedAsync(
-                        result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
-                    CommitSafely(result);
+                    else
+                    {
+                        outcome = await ProcessMessageAsync(result, stoppingToken);
+                        await _deduplicationStore.MarkProcessedAsync(
+                            result.Topic, result.Partition.Value, result.Offset.Value, stoppingToken);
+                        CommitSafely(result);
+                    }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -163,6 +179,11 @@ public class CdcConsumerService : BackgroundService
                         result.Topic, result.Partition.Value, result.Offset.Value, result.Message.Key);
                     // Offset не коммитим — сообщение будет обработано повторно.
                 }
+
+                _metrics.RecordMessageProcessed(
+                    result.Topic,
+                    outcome,
+                    Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
             }
         }
         catch (OperationCanceledException)
@@ -175,7 +196,7 @@ public class CdcConsumerService : BackgroundService
         }
     }
 
-    private async Task ProcessMessageAsync(ConsumeResult<string, string> result, CancellationToken cancellationToken)
+    private async Task<string> ProcessMessageAsync(ConsumeResult<string, string> result, CancellationToken cancellationToken)
     {
         var message = result.Message;
 
@@ -187,17 +208,17 @@ public class CdcConsumerService : BackgroundService
                 _logger.LogWarning(
                     "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
                     result.Topic, result.Partition.Value, result.Offset.Value);
-                await PublishToDlqAsync(result, "Failed to deserialize CDC message", cancellationToken);
-                return;
+                await PublishToDlqAsync(result, "Failed to deserialize CDC message", CdcMetrics.DlqReasonDeserialization, cancellationToken);
+                return CdcMetrics.OutcomeDlq;
             }
 
             // Находим целевую строку: After для INSERT/UPDATE, Before/Key для DELETE
             var currentRow = cdcMessage.After ?? cdcMessage.Before ?? cdcMessage.Key;
             if (currentRow == null || currentRow.Count == 0)
             {
-                _logger.LogDebug("No row data in CDC message for entity={Entity}, op={Op}",
+                _logger.LogWarning("No row data in CDC message for entity={Entity}, op={Op}",
                     cdcMessage.Entity, cdcMessage.Op);
-                return;
+                return CdcMetrics.OutcomeSkipped;
             }
 
             var aggregateId = await _relationsLookup.LookupIdAsync(
@@ -214,8 +235,9 @@ public class CdcConsumerService : BackgroundService
                 await PublishToDlqAsync(
                     result,
                     $"No {_aggregateIdColumn} found for entity={cdcMessage.Entity}",
+                    CdcMetrics.DlqReasonMissingAggregateId,
                     cancellationToken);
-                return;
+                return CdcMetrics.OutcomeDlq;
             }
 
             // Публикуем событие агрегата
@@ -231,6 +253,7 @@ public class CdcConsumerService : BackgroundService
             };
 
             await _eventPublisher.PublishAsync(aggregateEvent, cancellationToken);
+            return CdcMetrics.OutcomeProcessed;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -241,20 +264,23 @@ public class CdcConsumerService : BackgroundService
             _logger.LogError(ex,
                 "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
                 result.Topic, result.Partition.Value, result.Offset.Value);
-            await PublishToDlqAsync(result, $"Deserialization failed: {ex.Message}", cancellationToken);
+            await PublishToDlqAsync(result, $"Deserialization failed: {ex.Message}", CdcMetrics.DlqReasonDeserialization, cancellationToken);
+            return CdcMetrics.OutcomeDlq;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex,
                 "Failed to process message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
                 result.Topic, result.Partition.Value, result.Offset.Value, message.Key);
-            await PublishToDlqAsync(result, ex.Message, cancellationToken);
+            await PublishToDlqAsync(result, ex.Message, CdcMetrics.DlqReasonProcessing, cancellationToken);
+            return CdcMetrics.OutcomeDlq;
         }
     }
 
     private async Task PublishToDlqAsync(
         ConsumeResult<string, string> result,
         string error,
+        string reason,
         CancellationToken cancellationToken)
     {
         await _deadLetterPublisher.PublishAsync(
@@ -263,6 +289,7 @@ public class CdcConsumerService : BackgroundService
             result.Message.Value,
             error,
             cancellationToken);
+        _metrics.RecordDlqPublished(reason);
     }
 
     private void CommitSafely(ConsumeResult<string, string> result)
@@ -273,6 +300,7 @@ public class CdcConsumerService : BackgroundService
         }
         catch (KafkaException ex)
         {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeCommit);
             _logger.LogError(ex,
                 "Failed to commit offset: topic={Topic}, partition={Partition}, offset={Offset}",
                 result.Topic, result.Partition.Value, result.Offset.Value);

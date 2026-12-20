@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using KafkaDbSinkRouter.Repositories;
 using Shared;
+using Shared.Observability;
 
 namespace KafkaDbSinkRouter.Writers;
 
@@ -10,16 +12,22 @@ public class IntegrationWriter
 {
     private readonly IIntegrationRepository _repository;
     private readonly ILogger<IntegrationWriter> _logger;
+    private readonly CdcMetrics _metrics;
 
     /// <summary>
     /// Создаёт писатель CDC-событий.
     /// </summary>
     /// <param name="repository">Репозиторий IntegrationDB.</param>
     /// <param name="logger">Логгер.</param>
-    public IntegrationWriter(IIntegrationRepository repository, ILogger<IntegrationWriter> logger)
+    /// <param name="metrics">Метрики сервиса.</param>
+    public IntegrationWriter(
+        IIntegrationRepository repository,
+        ILogger<IntegrationWriter> logger,
+        CdcMetrics metrics)
     {
         _repository = repository;
         _logger = logger;
+        _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
     }
 
     /// <summary>
@@ -29,9 +37,14 @@ public class IntegrationWriter
     /// </summary>
     /// <param name="message">CDC-сообщение.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
-    public async Task WriteAsync(CdcMessage message, CancellationToken cancellationToken = default)
+    /// <returns><c>true</c> — событие записано в БД; <c>false</c> — событие пропущено (нет данных строки или неизвестная операция).</returns>
+    public async Task<bool> WriteAsync(CdcMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
+
+        var entityLabel = BuildEntityLabel(message);
+        var opLabel = CdcMetrics.NormalizeOp(message.Op);
+        var startedAt = Stopwatch.GetTimestamp();
 
         try
         {
@@ -41,10 +54,11 @@ public class IntegrationWriter
                     var insertData = message.After ?? message.Before;
                     if (insertData == null || insertData.Count == 0)
                     {
+                        _metrics.RecordSinkWriteSkipped(entityLabel, opLabel);
                         _logger.LogWarning(
                             "Skipping INSERT for {Product}.{Entity}: no row data in CDC message",
                             message.Product, message.Entity);
-                        return;
+                        return false;
                     }
                     await _repository.InsertAsync(message.Product, message.Entity, insertData, message.Key, cancellationToken);
                     break;
@@ -53,10 +67,11 @@ public class IntegrationWriter
                     var updateData = message.After ?? message.Before;
                     if (updateData == null || updateData.Count == 0)
                     {
+                        _metrics.RecordSinkWriteSkipped(entityLabel, opLabel);
                         _logger.LogWarning(
                             "Skipping UPDATE for {Product}.{Entity}: no row data in CDC message",
                             message.Product, message.Entity);
-                        return;
+                        return false;
                     }
                     await _repository.UpdateAsync(message.Product, message.Entity, updateData, message.Key, cancellationToken);
                     break;
@@ -66,18 +81,27 @@ public class IntegrationWriter
                     break;
 
                 default:
+                    _metrics.RecordSinkWriteSkipped(entityLabel, opLabel);
                     _logger.LogWarning("Unknown operation: {Op}", message.Op);
-                    return;
+                    return false;
             }
 
+            _metrics.RecordSinkWriteSucceeded(entityLabel, opLabel, Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
             LogSync(message);
+            return true;
         }
         catch (Exception ex)
         {
+            _metrics.RecordSinkWriteFailed(entityLabel, opLabel, Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
             _logger.LogError(ex, "Failed to write CDC message: {Entity}, op={Op}", message.Entity, message.Op);
             throw;
         }
     }
+
+    private static string BuildEntityLabel(CdcMessage message)
+        => string.IsNullOrWhiteSpace(message.Product)
+            ? message.Entity ?? string.Empty
+            : $"{message.Product}.{message.Entity}";
 
     private void LogSync(CdcMessage message)
     {

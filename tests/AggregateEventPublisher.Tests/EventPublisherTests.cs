@@ -1,13 +1,17 @@
+using Shared.Observability;
+
 namespace AggregateEventPublisher.Tests;
 
 public class EventPublisherTests
 {
+    private static CdcMetrics CreateMetrics() => new("aggregate-event-publisher");
+
     [Fact]
     public void Dispose_ShouldNotThrow()
     {
         // Arrange
         var publisher = new EventPublisher("localhost:9092", "contract.events",
-            TestLogger.Create<EventPublisher>());
+            TestLogger.Create<EventPublisher>(), CreateMetrics());
 
         // Act & Assert
         var exception = Record.Exception(() => publisher.Dispose());

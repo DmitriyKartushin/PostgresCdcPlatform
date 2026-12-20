@@ -247,6 +247,7 @@ services:
       # GSS Encryption Mode=Disable: в runtime-образе нет libgssapi-krb5, иначе Npgsql пишет предупреждение в лог.
       connectionStrings__postgres: "Host=prime-db;Port=5432;Database=prime_db;Username=cdc_reader;Password=cdc_reader_pass;GSS Encryption Mode=Disable;"
       kafka__bootstrapServers: "kafka:9092"
+      Metrics__Port: "9464"
     networks:
       - cdc-network
     logging:
@@ -275,6 +276,7 @@ services:
       Provider: "Mssql"
       ConnectionString: "Server=integration-db;Database=integration;User Id=sa;Password=IntegrationPass123!;TrustServerCertificate=True;Encrypt=False"
       Kafka__bootstrapServers: "kafka:9092"
+      Metrics__Port: "9464"
     networks:
       - cdc-network
     logging:
@@ -299,6 +301,7 @@ services:
     environment:
       AggregateEventPublisher__ConnectionString: "Host=prime-db;Port=5432;Database=prime_db;Username=prime_user;Password=prime_pass;GSS Encryption Mode=Disable"
       AggregateEventPublisher__Kafka__BootstrapServers: "kafka:9092"
+      Metrics__Port: "9464"
     networks:
       - cdc-network
     logging:
@@ -326,11 +329,132 @@ services:
       - cdc-network
     restart: unless-stopped
 
+  # ============================================
+  # Observability stack (локально): Prometheus + Grafana + Loki + Alloy + kafka-exporter
+  # Grafana:    http://localhost:3000 (admin / admin) -> Dashboard "CDC Pipeline"
+  # Prometheus: http://localhost:9090
+  # Loki:       http://localhost:3100
+  # kafka-exporter: http://localhost:9308/metrics
+  # Метрики .NET-сервисов: http://<service>:9464/metrics (внутри compose-сети)
+  # ============================================
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.7.11
+    container_name: loki
+    command:
+      - -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    container_name: alloy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.12.0
+    container_name: kafka-exporter
+    command:
+      - --kafka.server=kafka:9092
+    ports:
+      - "9308:9308"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
 volumes:
   prime-data:
   integration-data:
   integration-postgres-data:
   kafka-data:
+  prometheus-data:
+  grafana-data:
+  loki-data:
+  alloy-data:
 
 networks:
   cdc-network:

@@ -3,6 +3,7 @@ using KafkaDbSinkRouter.Config;
 using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Shared;
+using Shared.Observability;
 
 try
 {
@@ -28,6 +29,7 @@ try
 
     // Register services
     builder.Services.AddSingleton(appSettings.Kafka);
+    builder.Services.AddSingleton(new CdcMetrics("kafka-db-sink-router"));
 
     // Выбор провайдера целевой БД: MSSQL (по умолчанию) или PostgreSQL.
     if (usePostgres)
@@ -50,17 +52,20 @@ try
     builder.Services.AddSingleton<IDeadLetterPublisher>(sp =>
     {
         var logger = sp.GetRequiredService<ILogger<KafkaDeadLetterPublisher>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
         return new KafkaDeadLetterPublisher(
             appSettings.Kafka.BootstrapServers,
             appSettings.Kafka.DlqTopic,
-            logger);
+            logger,
+            metrics);
     });
 
     builder.Services.AddSingleton<IntegrationWriter>(sp =>
     {
         var repository = sp.GetRequiredService<IIntegrationRepository>();
         var logger = sp.GetRequiredService<ILogger<IntegrationWriter>>();
-        return new IntegrationWriter(repository, logger);
+        var metrics = sp.GetRequiredService<CdcMetrics>();
+        return new IntegrationWriter(repository, logger, metrics);
     });
 
     builder.Services.AddSingleton<CdcConsumerService>(sp =>
@@ -69,24 +74,39 @@ try
         var integrationWriter = sp.GetRequiredService<IntegrationWriter>();
         var deadLetterPublisher = sp.GetRequiredService<IDeadLetterPublisher>();
         var logger = sp.GetRequiredService<ILogger<CdcConsumerService>>();
+        var metrics = sp.GetRequiredService<CdcMetrics>();
         return new CdcConsumerService(
             settings.BootstrapServers,
             settings.GroupId,
             settings.Topics,
             integrationWriter,
             deadLetterPublisher,
-            logger);
+            logger,
+            metrics);
     });
 
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CdcConsumerService>());
 
     var host = builder.Build();
 
-    host.Services.GetRequiredService<ILoggerFactory>()
-        .CreateLogger("KafkaDbSinkRouter.Startup")
-        .LogInformation("Target database provider: {Provider}", appSettings.Provider.Trim());
+    var startupLogger = host.Services.GetRequiredService<ILoggerFactory>()
+        .CreateLogger("KafkaDbSinkRouter.Startup");
 
-    await host.RunAsync();
+    startupLogger.LogInformation("Target database provider: {Provider}", appSettings.Provider.Trim());
+
+    var metricsPort = MetricsServerHost.ResolvePort(
+        builder.Configuration[MetricsServerHost.PortConfigurationKey],
+        startupLogger);
+    var metricsServer = MetricsServerHost.Start(metricsPort, startupLogger);
+
+    try
+    {
+        await host.RunAsync();
+    }
+    finally
+    {
+        metricsServer?.Dispose();
+    }
 }
 catch (Exception ex)
 {

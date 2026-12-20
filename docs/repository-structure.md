@@ -74,7 +74,24 @@ PostgresCdcPlatform/
 │       ├── PostgresTimestampParser.cs
 │       ├── IDeadLetterPublisher.cs
 │       ├── IDeduplicationStore.cs
-│       └── KafkaDeadLetterPublisher.cs
+│       ├── KafkaDeadLetterPublisher.cs
+│       └── Observability/           # Общая инструментация (prometheus-net)
+│           ├── CdcMetrics.cs        # Метрики CDC-пайплайна (label service)
+│           └── MetricsServerHost.cs # HTTP-эндпоинт /metrics (Metrics:Port, по умолчанию 9464)
+│
+├── observability/                     # Локальный стек наблюдаемости (Prometheus, Grafana, Loki, Alloy)
+│   ├── prometheus/
+│   │   └── prometheus.yml             # Scrape-конфигурация (3 сервиса, kafka-exporter, prometheus)
+│   ├── loki/
+│   │   └── loki-config.yml            # Loki single-binary: filesystem, tsdb v13, retention 168h
+│   ├── alloy/
+│   │   └── config.alloy               # discovery.docker → relabel → loki.source.docker → loki.process → loki.write
+│   └── grafana/
+│       ├── provisioning/
+│       │   ├── datasources/datasources.yml   # Prometheus (default) и Loki
+│       │   └── dashboards/dashboards.yml     # Провайдер дашбордов (папка CDC)
+│       └── dashboards/
+│           └── cdc-pipeline.json      # Дашборд «CDC Pipeline» (uid cdc-pipeline, 19 панелей)
 │
 ├── docs/
 │   ├── mssql.md
@@ -84,7 +101,8 @@ PostgresCdcPlatform/
 │   │   ├── kafka-db-sink-router.md
 │   │   ├── logical-replication-npgsql.md
 │   │   ├── relations-lookup.md
-│   │   └── aggregate-event-publisher.md
+│   │   ├── aggregate-event-publisher.md
+│   │   └── observability.md            # Метрики, логи, дашборд, план алертов
 │   ├── domains/
 │   │   └── product-domain-tables.md
 │   ├── testing/
@@ -94,10 +112,11 @@ PostgresCdcPlatform/
 │       └── prime-db-commands.md
 │
 ├── tests/
-│   ├── PrimeCdcRouter.Tests/          # 34 unit теста
+│   ├── PrimeCdcRouter.Tests/          # 47 unit тестов
 │   │   ├── CdcSerializerTests.cs
 │   │   ├── KafkaPublisherTests.cs
 │   │   ├── MappingResolverTests.cs
+│   │   ├── ObservabilityTests.cs      # CdcMetrics и MetricsServerHost
 │   │   ├── WalRowMapperTests.cs
 │   │   └── TestLogger.cs
 │   ├── AggregateEventPublisher.Tests/ # 62 unit теста

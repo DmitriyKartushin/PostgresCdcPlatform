@@ -2,6 +2,7 @@ using Confluent.Kafka;
 using Moq;
 using PrimeCdcRouter.Kafka;
 using Shared;
+using Shared.Observability;
 
 namespace PrimeCdcRouter.Tests;
 
@@ -10,6 +11,8 @@ namespace PrimeCdcRouter.Tests;
 /// </summary>
 public class KafkaPublisherTests
 {
+    private static CdcMetrics CreateMetrics() => new("prime-cdc-router");
+
     private static CdcMessage CreateMessage()
     {
         return new CdcMessage
@@ -46,7 +49,7 @@ public class KafkaPublisherTests
     public void Constructor_ShouldNotThrow()
     {
         // Arrange & Act
-        var publisher = new KafkaPublisher("localhost:9092", TestLogger.Create<KafkaPublisher>());
+        var publisher = new KafkaPublisher("localhost:9092", TestLogger.Create<KafkaPublisher>(), CreateMetrics());
 
         // Assert
         Assert.NotNull(publisher);
@@ -65,7 +68,7 @@ public class KafkaPublisherTests
             .ReturnsAsync((string topic, Message<string, string> message, CancellationToken _) =>
                 CreateDeliveryResult(topic, message));
 
-        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>());
+        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>(), CreateMetrics());
 
         // Act
         await publisher.PublishAsync(CreateMessage(), new List<string> { "prime.cdc" });
@@ -94,7 +97,7 @@ public class KafkaPublisherTests
             .ReturnsAsync((string topic, Message<string, string> message, CancellationToken _) =>
                 CreateDeliveryResult(topic, message));
 
-        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>());
+        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>(), CreateMetrics());
 
         // Act
         await publisher.PublishAsync(CreateMessage(), new List<string> { "prime.cdc", "contract.events" });
@@ -115,7 +118,7 @@ public class KafkaPublisherTests
             .ReturnsAsync((string topic, Message<string, string> message, CancellationToken _) =>
                 CreateDeliveryResult(topic, message));
 
-        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>());
+        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>(), CreateMetrics());
         var message = CreateMessage();
         message.Key = new Dictionary<string, CdcField>();
 
@@ -139,7 +142,7 @@ public class KafkaPublisherTests
             .Setup(p => p.ProduceAsync(It.IsAny<string>(), It.IsAny<Message<string, string>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(exception);
 
-        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>());
+        using var publisher = new KafkaPublisher(producerMock.Object, TestLogger.Create<KafkaPublisher>(), CreateMetrics());
 
         // Act & Assert
         await Assert.ThrowsAsync<ProduceException<string, string>>(() =>

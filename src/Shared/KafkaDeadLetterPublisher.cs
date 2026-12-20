@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
+using Shared.Observability;
 
 namespace Shared;
 
@@ -13,6 +14,7 @@ public sealed class KafkaDeadLetterPublisher : IDeadLetterPublisher, IDisposable
     private readonly IProducer<string, string> _producer;
     private readonly string _dlqTopic;
     private readonly ILogger<KafkaDeadLetterPublisher> _logger;
+    private readonly CdcMetrics _metrics;
 
     /// <summary>
     /// Создаёт DLQ-публикатор, создавая собственного идемпотентного Kafka-продюсера.
@@ -20,24 +22,28 @@ public sealed class KafkaDeadLetterPublisher : IDeadLetterPublisher, IDisposable
     /// <param name="bootstrapServers">Адреса брокеров Kafka.</param>
     /// <param name="dlqTopic">Имя DLQ-топика.</param>
     /// <param name="logger">Логгер.</param>
+    /// <param name="metrics">Метрики сервиса.</param>
     public KafkaDeadLetterPublisher(
         string bootstrapServers,
         string dlqTopic,
-        ILogger<KafkaDeadLetterPublisher> logger)
-        : this(CreateProducer(bootstrapServers, logger), dlqTopic, logger)
+        ILogger<KafkaDeadLetterPublisher> logger,
+        CdcMetrics metrics)
+        : this(CreateProducer(bootstrapServers, logger), dlqTopic, logger, metrics)
     {
     }
 
     internal KafkaDeadLetterPublisher(
         IProducer<string, string> producer,
         string dlqTopic,
-        ILogger<KafkaDeadLetterPublisher> logger)
+        ILogger<KafkaDeadLetterPublisher> logger,
+        CdcMetrics metrics)
     {
         _producer = producer ?? throw new ArgumentNullException(nameof(producer));
         _dlqTopic = string.IsNullOrWhiteSpace(dlqTopic)
             ? throw new ArgumentException("DLQ topic must not be empty", nameof(dlqTopic))
             : dlqTopic;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
     }
 
     /// <inheritdoc />
@@ -72,6 +78,7 @@ public sealed class KafkaDeadLetterPublisher : IDeadLetterPublisher, IDisposable
         }
         catch (ProduceException<string, string> ex)
         {
+            _metrics.RecordDlqPublishFailed(_dlqTopic);
             _logger.LogError(ex,
                 "Failed to publish message to DLQ: dlqTopic={DlqTopic}, originalTopic={OriginalTopic}",
                 _dlqTopic, originalTopic);

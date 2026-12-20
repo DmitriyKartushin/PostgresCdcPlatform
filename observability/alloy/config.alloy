@@ -1,0 +1,71 @@
+// Grafana Alloy: собирает логи контейнеров docker-compose проекта и отправляет их в Loki.
+// Контейнеры фильтруются по label com.docker.compose.project=postgrescdcplatform.
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
+}
+
+discovery.relabel "cdc_containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "postgrescdcplatform"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "cdc" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.cdc_containers.output
+  labels     = { project = "postgrescdcplatform" }
+  forward_to = [loki.process.cdc.receiver]
+}
+
+loki.process "cdc" {
+  // Разбирает формат docker-логов (время, stream, флаги partial).
+  stage.docker { }
+
+  // Склеивает многострочные записи .NET-логгера:
+  // заголовок "info: Namespace.Type[0]" + строки сообщения/исключения.
+  stage.multiline {
+    firstline     = "^(trce|dbug|info|warn|fail|crit):"
+    max_wait_time = "500ms"
+    max_lines     = 128
+  }
+
+  // Извлекает уровень логирования из заголовка .NET-логгера.
+  stage.regex {
+    expression = "^(?P<level>trce|dbug|info|warn|fail|crit):"
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

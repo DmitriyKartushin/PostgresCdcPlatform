@@ -101,6 +101,11 @@ One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-
 | kafka (внутри Docker-сети / для сервисов в compose) | kafka | 9092 | - | - |
 | kafka-ui | localhost | 8080 | - | - |
 | integration-db | localhost | 1433 | integration | sa |
+| grafana | localhost | 3000 | - | admin / admin |
+| prometheus | localhost | 9090 | - | - |
+| loki | localhost | 3100 | - | - |
+| kafka-exporter | localhost | 9308 | - | - |
+| `/metrics` .NET-сервисов (внутри сети) | prime-cdc-router / kafka-db-sink-router / aggregate-event-publisher | 9464 | - | - |
 
 > `PLAINTEXT_HOST` слушает `127.0.0.1:9094` (для сервисов на хосте), `PLAINTEXT` — `kafka:9092` (для контейнеров и `kafka-init`).
 >
@@ -118,6 +123,38 @@ docker exec integration-postgres psql -U integration_user -d integration_db \
 ```
 
 Ожидаемый результат прогона `e2e-test.ps1` при работающем Postgres-sink: INSERT/UPDATE/DELETE договора синхронизируются в `integration-postgres` так же, как в MSSQL (в логах sink — `CDC synced: product=prime entity=contracts key=contract_id=... op=...`); записи серии `E2E_*` в конце удаляются и из PostgreSQL-цели через CDC.
+
+## Проверка метрик и логов после прогона
+
+После прогона `e2e-test.ps1` (3/3 Passed) стек наблюдаемости должен показать рост счётчиков и записи в логах:
+
+```bash
+# Prometheus: метрики CDC-сервисов
+curl -s "http://localhost:9090/api/v1/query?query=sum%20by%20(service,outcome)%20(cdc_consumer_messages_total)"
+curl -s "http://localhost:9090/api/v1/query?query=sum%20by%20(service,op)%20(cdc_wal_events_total)"
+curl -s "http://localhost:9090/api/v1/query?query=sum%20by%20(result)%20(cdc_sink_writes_total)"
+
+# Метрики сервиса изнутри сети
+docker exec prometheus wget -qO- http://prime-cdc-router:9464/metrics
+
+# Loki: последние логи CDC-сервисов
+curl -s "http://localhost:3100/loki/api/v1/label/service/values"
+```
+
+Ожидаемые изменения за один полный прогон INSERT + UPDATE + DELETE (с учётом очистки):
+
+| Сервис | Метрика | Прирост |
+|--------|---------|---------|
+| `prime-cdc-router` | `cdc_wal_events_total` | INSERT +3, UPDATE +1, DELETE +3 (топик `prime.cdc`) |
+| `kafka-db-sink-router` | `cdc_consumer_messages_total{outcome="processed"}` | +7 |
+| `kafka-db-sink-router` | `cdc_sink_writes_total{result="ok"}` | INSERT +3, UPDATE +1, DELETE +3 (`entity="prime.contracts"`) |
+| `aggregate-event-publisher` | `cdc_consumer_messages_total{outcome="processed"}` | +7 |
+| `aggregate-event-publisher` | `cdc_events_published_total` | `aggregate_type="contract"`: INSERT +3, UPDATE +1, DELETE +3 |
+| kafka-exporter | `kafka_consumergroup_lag` | возвращается к 0 для `kafka-db-sink-router` и `aggregate-event-publisher` |
+
+В Loki при этом появляются многострочные записи с метками `project="postgrescdcplatform"`, `service`, `container`, `level="info"` (например, `CDC synced: product=prime entity=contracts ...` от sink). Предупреждений и ошибок при штатном прогоне нет — запрос `{project="postgrescdcplatform", level=~"warn|fail|crit"}` возвращает пусто.
+
+Подробнее о метриках и логах: [docs/architecture/observability.md](../architecture/observability.md).
 
 ## Очистка
 

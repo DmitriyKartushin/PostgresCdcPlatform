@@ -2,17 +2,20 @@ using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Moq;
 using Shared;
+using Shared.Observability;
 
 namespace KafkaDbSinkRouter.Tests;
 
 public class IntegrationWriterTests
 {
+    private static CdcMetrics CreateMetrics() => new("kafka-db-sink-router");
+
     [Fact]
     public void Constructor_ShouldInitializeWithCorrectDependencies()
     {
         // Arrange & Act
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         // Assert
         Assert.NotNull(writer);
@@ -23,7 +26,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -40,9 +43,10 @@ public class IntegrationWriterTests
         };
 
         // Act
-        await writer.WriteAsync(message);
+        var written = await writer.WriteAsync(message);
 
         // Assert
+        Assert.True(written);
         mockRepository.Verify(r => r.InsertAsync(
             "prime",
             "contracts",
@@ -60,7 +64,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -90,7 +94,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -122,7 +126,7 @@ public class IntegrationWriterTests
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
         var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
-        var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object);
+        var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object, CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -133,9 +137,10 @@ public class IntegrationWriterTests
         };
 
         // Act
-        await writer.WriteAsync(message);
+        var written = await writer.WriteAsync(message);
 
         // Assert
+        Assert.False(written);
         mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
         mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
         mockRepository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -154,7 +159,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         var message = new CdcMessage
         {
@@ -167,9 +172,10 @@ public class IntegrationWriterTests
         };
 
         // Act
-        await writer.WriteAsync(message);
+        var written = await writer.WriteAsync(message);
 
         // Assert
+        Assert.False(written);
         mockRepository.Verify(
             r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()),
             Times.Never);
@@ -180,7 +186,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         var message = new CdcMessage
         {
@@ -193,9 +199,10 @@ public class IntegrationWriterTests
         };
 
         // Act
-        await writer.WriteAsync(message);
+        var written = await writer.WriteAsync(message);
 
         // Assert
+        Assert.False(written);
         mockRepository.Verify(
             r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()),
             Times.Never);
@@ -209,7 +216,7 @@ public class IntegrationWriterTests
         mockRepository
             .Setup(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("db error"));
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         var message = new CdcMessage
         {
@@ -228,7 +235,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -263,7 +270,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -292,7 +299,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -321,7 +328,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {
@@ -351,7 +358,7 @@ public class IntegrationWriterTests
     {
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>());
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
         
         var message = new CdcMessage
         {

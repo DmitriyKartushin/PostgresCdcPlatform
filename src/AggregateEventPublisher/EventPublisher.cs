@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Confluent.Kafka;
+using Shared.Observability;
 
 namespace AggregateEventPublisher;
 
@@ -21,6 +23,7 @@ public class EventPublisher : IEventPublisher, IDisposable
     private readonly IProducer<string, string> _producer;
     private readonly string _topic;
     private readonly ILogger<EventPublisher> _logger;
+    private readonly CdcMetrics _metrics;
 
     /// <summary>
     /// Создаёт публикатор событий агрегатов с идемпотентным Kafka-продюсером.
@@ -28,10 +31,16 @@ public class EventPublisher : IEventPublisher, IDisposable
     /// <param name="bootstrapServers">Адреса брокеров Kafka.</param>
     /// <param name="topic">Выходной топик.</param>
     /// <param name="logger">Логгер.</param>
-    public EventPublisher(string bootstrapServers, string topic, ILogger<EventPublisher> logger)
+    /// <param name="metrics">Метрики сервиса.</param>
+    public EventPublisher(
+        string bootstrapServers,
+        string topic,
+        ILogger<EventPublisher> logger,
+        CdcMetrics metrics)
     {
         _topic = topic;
         _logger = logger;
+        _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
 
         var config = new ProducerConfig
         {
@@ -73,15 +82,23 @@ public class EventPublisher : IEventPublisher, IDisposable
             Value = value
         };
 
+        var startedAt = Stopwatch.GetTimestamp();
+
         try
         {
             var result = await _producer.ProduceAsync(_topic, message, cancellationToken);
+            _metrics.RecordEventPublished(
+                _topic,
+                aggregateEvent.AggregateType,
+                aggregateEvent.EventType,
+                Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
             _logger.LogDebug(
                 "Published aggregate event: aggregateType={Type}, aggregateId={Id}, eventType={EventType}, partition={Partition}, offset={Offset}",
                 aggregateEvent.AggregateType, aggregateEvent.AggregateId, aggregateEvent.EventType, result.Partition, result.Offset);
         }
         catch (ProduceException<string, string> ex)
         {
+            _metrics.RecordPublishFailed(_topic);
             _logger.LogError(ex, "Failed to publish aggregate event: {EventType}", aggregateEvent.EventType);
             throw;
         }

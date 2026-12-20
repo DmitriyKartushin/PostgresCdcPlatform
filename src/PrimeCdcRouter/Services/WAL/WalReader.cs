@@ -5,6 +5,7 @@ using Npgsql.Replication.PgOutput.Messages;
 using PrimeCdcRouter.Config;
 using PrimeCdcRouter.Kafka;
 using PrimeCdcRouter.Mapping;
+using Shared.Observability;
 
 namespace PrimeCdcRouter.WAL;
 
@@ -19,6 +20,7 @@ public sealed class WalReader : IAsyncDisposable
     private readonly KafkaPublisher _kafkaPublisher;
     private readonly ILogger<WalReader> _logger;
     private readonly MappingResolver _resolver;
+    private readonly CdcMetrics _metrics;
 
     private LogicalReplicationConnection? _conn;
     private readonly Dictionary<uint, RelationMessage> _relationCache = new();
@@ -31,18 +33,21 @@ public sealed class WalReader : IAsyncDisposable
     /// <param name="kafkaPublisher">Публикатор CDC-сообщений в Kafka.</param>
     /// <param name="logger">Логгер.</param>
     /// <param name="resolver">Резолвер маппинга таблиц.</param>
+    /// <param name="metrics">Метрики сервиса.</param>
     public WalReader(
         string connectionString,
         ReplicationSettings replicationSettings,
         KafkaPublisher kafkaPublisher,
         ILogger<WalReader> logger,
-        MappingResolver resolver)
+        MappingResolver resolver,
+        CdcMetrics metrics)
     {
         _connectionString = connectionString;
         _replicationSettings = replicationSettings;
         _kafkaPublisher = kafkaPublisher;
         _logger = logger;
         _resolver = resolver;
+        _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
     }
 
     /// <summary>
@@ -105,13 +110,17 @@ public sealed class WalReader : IAsyncDisposable
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
         {
+            _metrics.RecordWalSkipped(CdcMetrics.WalSkipReasonUnknownRelation, null);
             _logger.LogWarning("INSERT received for unknown relation {RelationId}", msg.Relation.RelationId);
             return;
         }
 
         var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
+        {
+            _metrics.RecordWalSkipped(CdcMetrics.WalSkipReasonNoMapping, $"{rel.Namespace}.{rel.RelationName}");
             return;
+        }
 
         var after = await ExtractRowAsync(rel, msg.NewRow, mapping.Exclude, ct);
 
@@ -136,13 +145,17 @@ public sealed class WalReader : IAsyncDisposable
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
         {
+            _metrics.RecordWalSkipped(CdcMetrics.WalSkipReasonUnknownRelation, null);
             _logger.LogWarning("UPDATE received for unknown relation {RelationId}", msg.Relation.RelationId);
             return;
         }
 
         var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
+        {
+            _metrics.RecordWalSkipped(CdcMetrics.WalSkipReasonNoMapping, $"{rel.Namespace}.{rel.RelationName}");
             return;
+        }
 
         var after = await ExtractRowAsync(rel, msg.NewRow, mapping.Exclude, ct);
 
@@ -176,13 +189,17 @@ public sealed class WalReader : IAsyncDisposable
     {
         if (!_relationCache.TryGetValue(msg.Relation.RelationId, out var rel))
         {
+            _metrics.RecordWalSkipped(CdcMetrics.WalSkipReasonUnknownRelation, null);
             _logger.LogWarning("DELETE received for unknown relation {RelationId}", msg.Relation.RelationId);
             return;
         }
 
         var mapping = _resolver.Resolve(rel.Namespace, rel.RelationName);
         if (mapping == null)
+        {
+            _metrics.RecordWalSkipped(CdcMetrics.WalSkipReasonNoMapping, $"{rel.Namespace}.{rel.RelationName}");
             return;
+        }
 
         // Извлекаем ключ из сообщения об удалении.
         // pgoutput может прислать:
@@ -211,6 +228,9 @@ public sealed class WalReader : IAsyncDisposable
                 break;
 
             default:
+                _metrics.RecordWalSkipped(
+                    CdcMetrics.WalSkipReasonDeleteWithoutKey,
+                    $"{rel.Namespace}.{rel.RelationName}");
                 _logger.LogWarning("DELETE received without key data for {Schema}.{Table} (msg type: {MsgType})",
                     rel.Namespace, rel.RelationName, msg.GetType().Name);
                 return;

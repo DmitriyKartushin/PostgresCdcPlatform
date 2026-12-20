@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: prime-cdc-router
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["prime-cdc-router:9464"]
+
+  - job_name: kafka-db-sink-router
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["kafka-db-sink-router:9464"]
+
+  - job_name: aggregate-event-publisher
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["aggregate-event-publisher:9464"]
+
+  - job_name: kafka-exporter
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["kafka-exporter:9308"]
