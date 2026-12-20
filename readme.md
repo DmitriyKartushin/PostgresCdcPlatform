@@ -274,7 +274,7 @@ relations:
 ```json
 {
   "connectionStrings": {
-    "postgres": "Host=127.0.0.1;Port=5433;Database=prime_db;Username=cdc_reader;Password=cdc_reader_pass;"
+    "postgres": "Host=127.0.0.1;Port=5434;Database=prime_db;Username=cdc_reader;Password=cdc_reader_pass;"
   },
   "kafka": {
     "bootstrapServers": "127.0.0.1:9094"
@@ -356,6 +356,8 @@ docker compose ps
 ```
 
 После `docker compose up -d` база `prime_db` уже содержит схему и демо-данные — ручной запуск SQL-скриптов не требуется. `prime-init` идемпотентен и применяет `00-user.sql`, `01-init.sql`, `02-cdc-user.sql`, `03-processed-messages.sql`, `04-seed.sql` на каждом запуске (в том числе на существующих volumes).
+
+> `prime-db` доступен с хоста на `localhost:5434` (порт `5433` не используется, чтобы не конфликтовать с локальным PostgreSQL, например от КОМПАС-3D). `appsettings.json` обоих сервисов уже настроены на `5434`.
 
 Добавить/изменить данные в `prime_db` вручную:
 

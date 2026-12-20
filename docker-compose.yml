@@ -23,7 +23,8 @@ services:
       - prime-data:/var/lib/postgresql/data
       - ./db/init/prime:/docker-entrypoint-initdb.d:ro
     ports:
-      - "5433:5432"
+      # 5434, чтобы не конфликтовать с локальным PostgreSQL на 5433 (например, от КОМПАС-3D).
+      - "5434:5432"
     networks:
       - cdc-network
     healthcheck:

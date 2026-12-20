@@ -88,13 +88,15 @@ One-shot сервисы `prime-init`, `integration-init` и `kafka-init` соз�
 
 | Сервис | Host | Port | Database | User |
 |--------|------|------|----------|------|
-| prime-db | localhost | 5433 | prime_db | prime_user |
+| prime-db | localhost | 5434 | prime_db | prime_user |
 | kafka (с хоста / для .NET-сервисов) | localhost | 9094 | - | - |
 | kafka (внутри Docker-сети) | kafka | 9092 | - | - |
 | kafka-ui | localhost | 8080 | - | - |
 | integration-db | localhost | 1433 | integration | sa |
 
 > `PLAINTEXT_HOST` слушает `127.0.0.1:9094` (для сервисов на хосте), `PLAINTEXT` — `kafka:9092` (для контейнеров и `kafka-init`).
+>
+> `prime-db` опубликован на порту `5434` (а не `5433`), чтобы не конфликтовать с локальным PostgreSQL на `5433` (например, от КОМПАС-3D).
 
 ## Очистка
 

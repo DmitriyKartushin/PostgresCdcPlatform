@@ -186,7 +186,7 @@ relations:
 ```json
 {
   "AggregateEventPublisher": {
-    "ConnectionString": "Host=127.0.0.1;Port=5433;Database=prime_db;Username=prime_user;Password=prime_pass",
+    "ConnectionString": "Host=127.0.0.1;Port=5434;Database=prime_db;Username=prime_user;Password=prime_pass",
     "Schema": "prime",
     "Kafka": {
       "BootstrapServers": "127.0.0.1:9094",
@@ -204,7 +204,7 @@ relations:
 | Параметр | Значение |
 |----------|----------|
 | Schema | `prime` |
-| PostgreSQL Port | 5433 |
+| PostgreSQL Port | 5434 |
 | Kafka Consumer Topic | `prime.cdc` |
 | Consumer Group | `aggregate-event-publisher` |
 | Output Topic | `contract.events` |
