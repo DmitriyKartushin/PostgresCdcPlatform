@@ -124,6 +124,9 @@ public class CdcConsumerService : BackgroundService
                         "Failed to handle message: topic={Topic}, partition={Partition}, offset={Offset}, key={Key}",
                         result.Topic, result.Partition.Value, result.Offset.Value, result.Message.Key);
                     // Offset не коммитим — сообщение будет обработано повторно.
+                    // Возвращаем позицию consumer'а назад, чтобы следующее успешное сообщение
+                    // не закоммитило offset поверх необработанного.
+                    RewindToResult(result);
                 }
 
                 _metrics.RecordMessageProcessed(
@@ -215,6 +218,22 @@ public class CdcConsumerService : BackgroundService
             _logger.LogError(ex,
                 "Failed to commit offset: topic={Topic}, partition={Partition}, offset={Offset}",
                 result.Topic, result.Partition.Value, result.Offset.Value);
+        }
+    }
+
+    private void RewindToResult(ConsumeResult<string, string> result)
+    {
+        try
+        {
+            _consumer.Seek(new TopicPartitionOffset(result.TopicPartition, result.Offset));
+        }
+        catch (KafkaException ex)
+        {
+            _metrics.RecordConsumeError(CdcMetrics.ConsumeErrorTypeKafka);
+            _logger.LogError(ex,
+                "Failed to rewind partition to failed message offset: topic={Topic}, partition={Partition}, offset={Offset}; stopping to avoid message loss",
+                result.Topic, result.Partition.Value, result.Offset.Value);
+            throw;
         }
     }
 

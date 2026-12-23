@@ -155,11 +155,11 @@ KafkaDbSinkRouter
 
 | Топик | Назначение |
 |-------|------------|
-| `prime.cdc` | CDC-события продуктового домена Prime |
+| `prime.cdc` | CDC-события продуктового домена Prime (1 партиция — порядок изменений) |
 | `contract.events` | События агрегатов для внешних систем |
 | `prime.cdc.dlq` | Dead Letter Queue для сообщений, не прошедших обработку |
 
-`docker-compose.yml` создаёт топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq` (сообщения `flex.cdc` и `legacy.cdc` пока не используются: mapping настроен только для `prime`).
+`docker-compose.yml` создаёт топики `prime.cdc` (1 партиция), `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq` (сообщения `flex.cdc` и `legacy.cdc` пока не используются: mapping настроен только для `prime`).
 
 ---
 
@@ -407,7 +407,7 @@ dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
 
 Либо в `docker-compose.yml` в `environment` сервиса `kafka-db-sink-router` заменить `Provider`/`ConnectionString` на закомментированные значения для `integration-postgres` (и сменить `Kafka__GroupId`, если оба sink работают одновременно). Проверка данных: `docker exec integration-postgres psql -U integration_user -d integration_db -c "SELECT * FROM prime.contracts;"`.
 
-> При старте новой consumer group (`AutoOffsetReset = Earliest`) sink воспроизводит всю историю топика (повторная запись безопасна благодаря идемпотентности); события из разных партиций (`contracts`/`accounts`/`payments` партиционируются по ключу) могут прийти не в порядке FK-зависимостей — такие сообщения уходят в DLQ (`prime.cdc.dlq`) и не блокируют остальные.
+> При старте новой consumer group (`AutoOffsetReset = Earliest`) sink воспроизводит всю историю топика (повторная запись безопасна благодаря идемпотентности). `prime.cdc` создаётся с одной партицией: это сохраняет порядок CDC-изменений (включая порядок FK-зависимостей `contracts` → `accounts` → `payments`). Если топик уже существовал с несколькими партициями, `kafka-init` выведет предупреждение — топик нужно пересоздать вручную (см. лог `kafka-init`).
 
 ## Логи сервисов
 

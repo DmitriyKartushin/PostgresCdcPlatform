@@ -215,7 +215,19 @@ services:
       - -ec
       - |
         echo 'Creating CDC topics...'
-        for t in prime.cdc flex.cdc legacy.cdc contract.events prime.cdc.dlq; do
+        # prime.cdc: одна партиция — гарантия порядка CDC-изменений (иначе FK-ссылки
+        # могут прийти в Integration DB раньше родительской строки).
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic prime.cdc --partitions 1 --replication-factor 1
+        partitions=$$(kafka-topics --bootstrap-server kafka:9092 --describe --topic prime.cdc \
+          | grep -o 'PartitionCount: [0-9]*' | awk '{print $$2}' | head -1)
+        if [ "$$partitions" != "1" ]; then
+          echo "WARNING: topic prime.cdc has $$partitions partitions, expected 1." >&2
+          echo "         Recreate it manually (WARNING: drops in-flight messages):" >&2
+          echo "         kafka-topics --bootstrap-server kafka:9092 --delete --topic prime.cdc" >&2
+          echo "         (then restart kafka-init and the pipeline)" >&2
+        fi
+        for t in flex.cdc legacy.cdc contract.events prime.cdc.dlq; do
           kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists \
             --topic "$$t" --partitions 3 --replication-factor 1
         done
