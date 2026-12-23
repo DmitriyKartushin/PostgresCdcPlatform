@@ -48,7 +48,7 @@ loki.process "cdc" {
   // {"Timestamp":"...","EventId":0,"LogLevel":"Information","Category":"...","Message":"...","State":{...},"Scopes":[]}
   // Поля шаблона сообщения ({Product}, {Entity}, ...) лежат в State и извлекаются в поля.
   stage.match {
-    selector = "{service=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher\"}"
+    selector = "{service=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher|load-generator\"}"
 
     stage.json {
       expressions = {
@@ -71,6 +71,11 @@ loki.process "cdc" {
         aggregateId   = "State.Id",
         eventType     = "State.EventType",
         reason        = "State.Reason",
+        marker        = "State.Marker",
+        rows          = "State.Rows",
+        cycle         = "State.Cycle",
+        success       = "State.Success",
+        durationMs    = "State.DurationMs",
       }
     }
 
@@ -105,6 +110,11 @@ loki.process "cdc" {
         aggregateId   = "",
         eventType     = "",
         reason        = "",
+        marker        = "",
+        rows          = "",
+        cycle         = "",
+        success       = "",
+        durationMs    = "",
       }
     }
   }

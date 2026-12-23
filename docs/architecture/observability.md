@@ -17,8 +17,8 @@
 │ kafka-db-sink-router │                           └────────────┘
 │ aggregate-event-     │                                 ▲
 │   publisher          │                           ┌─────┴──────────┐
-└──────────────────────┘                           │ kafka-exporter │
-                                                   └────────────────┘
+│ load-generator       │                           │ kafka-exporter │
+└──────────────────────┘                           └────────────────┘
 ┌──────────────────────┐  docker.sock  ┌────────┐  push   ┌──────┐
 │ Docker containers    │──────────────►│ Alloy  │────────►│ Loki │◄── Grafana (datasource "loki")
 │ (project containers) │               └────────┘         └──────┘
@@ -27,7 +27,7 @@
 
 Конфигурация стека лежит в [`observability/`](../../observability):
 
-- `observability/prometheus/prometheus.yml` — scrape-конфигурация (5 job'ов: `prometheus`, `prime-cdc-router`, `kafka-db-sink-router`, `aggregate-event-publisher`, `kafka-exporter`).
+- `observability/prometheus/prometheus.yml` — scrape-конфигурация (6 job'ов: `prometheus`, `prime-cdc-router`, `kafka-db-sink-router`, `aggregate-event-publisher`, `load-generator`, `kafka-exporter`).
 - `observability/loki/loki-config.yml` — конфигурация Loki.
 - `observability/alloy/config.alloy` — конвейер сбора и обработки логов.
 - `observability/grafana/provisioning/datasources/datasources.yml` — datasource'ы `prometheus` (default) и `loki`.
@@ -51,6 +51,7 @@
 | PrimeCdcRouter | `prime-cdc-router` |
 | KafkaDbSinkRouter | `kafka-db-sink-router` |
 | AggregateEventPublisher | `aggregate-event-publisher` |
+| LoadGenerator | `load-generator` |
 
 Все метрики — в стандартном реестре prometheus-net (default registry), поэтому вместе с ними на `/metrics` отдаются встроенные метрики процесса и .NET: `process_cpu_seconds_total`, `process_working_set_bytes`, `process_private_memory_bytes`, `process_virtual_memory_bytes`, `process_open_handles`, `process_num_threads`, `process_start_time_seconds`, `dotnet_total_memory_bytes`, `dotnet_collection_count_total`, `system_runtime_*` и др.
 
@@ -76,7 +77,20 @@
 
 В батчевом режиме AEP метрики считаются по каждому сообщению (как и при обработке по одному), а offset'ы коммитятся одним вызовом на батч. При сбое элемента батча метрика `outcome="error"` инкрементируется для упавшего сообщения; его offset и offset'ы последующих сообщений не коммитятся (сообщения перечитываются).
 
-### 1.2. Метрики Kafka (kafka-exporter)
+### 1.2. Метрики генератора нагрузки (LoadGenerator)
+
+`load-generator` циклически выполняет в `prime_db` серии INSERT → UPDATE → DELETE (таблицы `prime.contracts`, `prime.accounts`, `prime.payments`), чтобы непрерывно генерировать поток CDC-событий и проверять пайплайн под нагрузкой. Метрики определены в [`LoadGeneratorMetrics`](../../src/LoadGenerator/LoadGeneratorMetrics.cs), label `service="load-generator"`:
+
+| Метрика | Тип | Labels | Смысл |
+|---------|-----|--------|-------|
+| `load_generator_rows_total` | counter | `service`, `op`, `result` | Количество строк, затронутых фазами INSERT/UPDATE/DELETE (`result`: `ok`/`error`) |
+| `load_generator_operations_total` | counter | `service`, `op`, `result` | Количество выполненных фаз (`INSERT`/`UPDATE`/`DELETE`) |
+| `load_generator_operation_seconds` | histogram | `service`, `op` | Длительность фазы (бакеты от 1 мс) |
+| `load_generator_cycles_total` | counter | `service`, `result` | Количество завершённых циклов INSERT → UPDATE → DELETE (`ok`/`error`) |
+
+Параметры нагрузки задаются секцией `LoadGenerator` (переменные окружения `LoadGenerator__*`): `RowsPerPhase` (договоров за фазу, на каждый создаются счёт и платёж), `Cycles` (0 — бесконечно), `PauseBetweenPhasesMs`, `PauseBetweenCyclesMs`, `ProductCode`. В `docker-compose.yml` их можно переопределить переменными `LOAD_ROWS_PER_PHASE`, `LOAD_CYCLES`, `LOAD_PAUSE_PHASES_MS`, `LOAD_PAUSE_CYCLES_MS`. Каждый цикл помечает строки уникальным `product_code`-маркером `{ProductCode}_{runId}_{cycle}`, поэтому строки разных циклов и запусков не пересекаются.
+
+### 1.3. Метрики Kafka (kafka-exporter)
 
 `kafka-exporter` (`--kafka.server=kafka:9092`, порт `9308`) отдаёт стандартные метрики Kafka, в том числе:
 
@@ -98,11 +112,11 @@ Alloy подключается к Docker daemon через `/var/run/docker.sock
 3. `loki.source.docker` — читает логи и добавляет метку `project="postgrescdcplatform"`.
 4. `loki.process`:
    - `stage.docker` — разбирает docker-формат строк (время, stream, partial-флаги);
-   - `stage.match` для .NET-сервисов (`service=~"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher"`):
-     - `stage.json` разбирает JSON-запись консольного JSON-форматтера (`Timestamp`, `LogLevel`, `Category`, `Message`, `State`, `Scopes`) и извлекает уровень, категорию, сообщение и поля шаблона сообщения из `State` (`Product`, `Entity`, `Op`, `EntityKey`, `Before`, `After`, счётчики, `Topic`/`Partition`/`Offset`, `Type`/`Id`/`EventType`, `Reason`);
+   - `stage.match` для .NET-сервисов (`service=~"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher|load-generator"`):
+     - `stage.json` разбирает JSON-запись консольного JSON-форматтера (`Timestamp`, `LogLevel`, `Category`, `Message`, `State`, `Scopes`) и извлекает уровень, категорию, сообщение и поля шаблона сообщения из `State` (`Product`, `Entity`, `Op`, `EntityKey`, `Before`, `After`, счётчики, `Topic`/`Partition`/`Offset`, `Type`/`Id`/`EventType`, `Reason`, а для LoadGenerator — `Marker`, `Rows`, `Cycle`, `Success`, `DurationMs`);
      - `stage.template` переводит `LogLevel` в короткое имя метки `level` (`info`/`warn`/`fail`/`crit`/`dbug`/`trce`);
      - `stage.labels` добавляет метку `level`;
-     - `stage.structured_metadata` добавляет извлечённые поля как structured metadata Loki: `category`, `product`, `entity`, `op`, `key`, `before`, `after`, `beforeCount`, `afterCount`, `keyCount`, `topic`, `partition`, `offset`, `aggregateType`, `aggregateId`, `eventType`, `reason`;
+     - `stage.structured_metadata` добавляет извлечённые поля как structured metadata Loki: `category`, `product`, `entity`, `op`, `key`, `before`, `after`, `beforeCount`, `afterCount`, `keyCount`, `topic`, `partition`, `offset`, `aggregateType`, `aggregateId`, `eventType`, `reason`, `marker`, `rows`, `cycle`, `success`, `durationMs`;
    - прочие контейнеры и не-JSON строки (например, `Console.Error` при ошибках конфигурации) проходят без изменений.
 5. `loki.write` — отправляет записи в `http://loki:3100/loki/api/v1/push`.
 
@@ -145,7 +159,7 @@ Alloy подключается к Docker daemon через `/var/run/docker.sock
 
 | № | Панель | Источник | Что показывает |
 |---|--------|----------|----------------|
-| 1 | Сервисы (up) | Prometheus | `up` по job'ам трёх .NET-сервисов и `kafka-exporter` (1 = доступен, 0 = нет) |
+| 1 | Сервисы (up) | Prometheus | `up` по job'ам четырёх .NET-сервисов и `kafka-exporter` (1 = доступен, 0 = нет) |
 | 2 | Обработано сообщений / с | Prometheus | `sum(rate(cdc_consumer_messages_total{outcome="processed"}[1m]))` |
 | 3 | Отправлено в DLQ / с | Prometheus | `sum(rate(cdc_dlq_published_total[1m]))` (подсвечивается красным при > 0) |
 | 4 | Поток сообщений по сервисам и исходам | Prometheus | `rate` по `service`, `outcome` (processed/dlq/skipped/error) |
@@ -160,10 +174,13 @@ Alloy подключается к Docker daemon через `/var/run/docker.sock
 | 13 | PrimeCdcRouter: пропуски и ошибки WAL | Prometheus | `cdc_wal_skipped_total` по `reason`/`table` + `cdc_wal_errors_total` |
 | 14 | Kafka publish latency (p95) | Prometheus | `cdc_kafka_publish_seconds` |
 | 15 | Kafka: offsets по топикам (в т.ч. prime.cdc.dlq) | Prometheus | `kafka_topic_partition_current_offset` |
-| 16 | .NET процессы: CPU (s/s) | Prometheus | `rate(process_cpu_seconds_total[1m])` по сервисам |
-| 17 | .NET процессы: рабочее множество (память) | Prometheus | `process_working_set_bytes` |
+| 16 | .NET процессы: CPU (s/s) | Prometheus | `rate(process_cpu_seconds_total[1m])` по сервисам (включая `load-generator`) |
+| 17 | .NET процессы: рабочее множество (память) | Prometheus | `process_working_set_bytes` (включая `load-generator`) |
 | 18 | Логи: предупреждения и ошибки (Loki) | Loki | `{project="postgrescdcplatform", level=~"warn|fail|crit"}` |
 | 19 | Логи CDC-сервисов (Loki) | Loki | `{project="postgrescdcplatform", service=~"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher"}` |
+| 20 | LoadGenerator: строки в секунду по операциям | Prometheus | `rate(load_generator_rows_total{service="load-generator"}[1m])` по `op`/`result` |
+| 21 | LoadGenerator: длительность фаз p95 | Prometheus | `histogram_quantile(0.95, ...load_generator_operation_seconds_bucket...)` по `op` |
+| 22 | LoadGenerator: логи (Loki) | Loki | `{project="postgrescdcplatform", service="load-generator"}` |
 
 Datasource'ы провижинятся с фиксированными uid: `prometheus` (default) и `loki` — панели ссылаются на них напрямую.
 
@@ -182,6 +199,10 @@ curl -s http://localhost:9090/api/v1/targets
 
 # Метрики конкретного сервиса изнутри сети
 docker exec prometheus wget -qO- http://kafka-db-sink-router:9464/metrics | Select-String '^cdc_'
+docker exec prometheus wget -qO- http://load-generator:9464/metrics | Select-String '^load_generator_'
+
+# Логи генератора нагрузки
+docker compose logs -f load-generator
 
 # Метрики kafka-exporter
 curl -s http://localhost:9308/metrics | findstr kafka_consumergroup_lag
@@ -211,6 +232,8 @@ curl -s "http://localhost:9090/api/v1/query?query=sum%20by%20(service,outcome)%2
 - `aggregate-event-publisher`: `cdc_consumer_messages_total{outcome="processed"}` +7, `cdc_events_published_total{aggregate_type="contract"}` — INSERT +3, UPDATE +1, DELETE +3;
 - `kafka_consumergroup_lag` для `kafka-db-sink-router` и `aggregate-event-publisher` возвращается к 0.
 
+> `load-generator` работает в фоне (если не задан `LOAD_CYCLES`), поэтому его метрики `load_generator_rows_total`, `load_generator_operations_total`, `load_generator_cycles_total` растут независимо от e2e-скрипта; при `LOAD_CYCLES=0` он генерирует циклы INSERT → UPDATE → DELETE в `prime_db` до остановки контейнера.
+
 ---
 
 ## 5. План алертов (пока не реализованы)
@@ -227,6 +250,7 @@ curl -s "http://localhost:9090/api/v1/query?query=sum%20by%20(service,outcome)%2
 | Ошибки публикации в Kafka | `increase(cdc_kafka_publish_errors_total[5m]) > 0` | warning | Router/AEP не может писать в Kafka |
 | Ошибки записи в Integration DB | `increase(cdc_sink_writes_total{result="error"}[5m]) > 0` | warning | Ошибки записи в целевую БД (параллельно с DLQ) |
 | Ошибки WAL-ридера | `increase(cdc_wal_errors_total[5m]) > 0` | critical | Упало чтение WAL / hosted-сервис router |
+| Ошибки генератора нагрузки | `increase(load_generator_operations_total{result="error"}[5m]) > 0` | warning | Фазы INSERT/UPDATE/DELETE в LoadGenerator падают (проблемы с `prime_db` или нагрузкой) |
 | Пропуски WAL | `increase(cdc_wal_skipped_total{reason=~"unknown_relation|delete_without_key"}[15m]) > 0` или устойчивый рост `reason="no_mapping"` | warning | Изменения теряются без публикации (нет маппинга, DELETE без ключа, неизвестный relation) |
 | Сообщения с исходом error | `increase(cdc_consumer_messages_total{outcome="error"}[5m]) > 0` | warning | Сообщение не обработано, offset не закоммичен (возможен «затык» партиции) |
 | Высокая задержка обработки | `histogram_quantile(0.95, sum by (le, service) (rate(cdc_message_processing_seconds_bucket[5m]))) > 1` | info | Деградация производительности consumer'а |

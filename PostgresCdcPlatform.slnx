@@ -3,12 +3,14 @@
     <Project Path="src/Shared/Shared.csproj" />
     <Project Path="src/AggregateEventPublisher/AggregateEventPublisher.csproj" />
     <Project Path="src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj" />
+    <Project Path="src/LoadGenerator/LoadGenerator.csproj" />
     <Project Path="src/PrimeCdcRouter/PrimeCdcRouter.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AggregateEventPublisher.Tests/AggregateEventPublisher.Tests.csproj" />
     <Project Path="tests/IntegrationTests/IntegrationTests.csproj" />
     <Project Path="tests/KafkaDbSinkRouter.Tests/KafkaDbSinkRouter.Tests.csproj" />
+    <Project Path="tests/LoadGenerator.Tests/LoadGenerator.Tests.csproj" />
     <Project Path="tests/PrimeCdcRouter.Tests/PrimeCdcRouter.Tests.csproj" />
   </Folder>
 </Solution>

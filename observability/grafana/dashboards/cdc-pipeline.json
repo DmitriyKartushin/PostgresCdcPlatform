@@ -710,7 +710,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (job) (rate(process_cpu_seconds_total{job=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher\"}[1m]))",
+          "expr": "sum by (job) (rate(process_cpu_seconds_total{job=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher|load-generator\"}[1m]))",
           "legendFormat": "{{job}}",
           "refId": "A"
         }
@@ -753,7 +753,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (job) (process_working_set_bytes{job=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher\"})",
+          "expr": "sum by (job) (process_working_set_bytes{job=~\"prime-cdc-router|kafka-db-sink-router|aggregate-event-publisher|load-generator\"})",
           "legendFormat": "{{job}}",
           "refId": "A"
         }
@@ -809,6 +809,117 @@
         }
       ],
       "title": "Логи CDC-сервисов (Loki)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 88 },
+      "id": 20,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (op, result) (rate(load_generator_rows_total{service=\"load-generator\"}[1m]))",
+          "legendFormat": "{{op}} ({{result}})",
+          "refId": "A"
+        }
+      ],
+      "title": "LoadGenerator: строки в секунду по операциям",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 88 },
+      "id": 21,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le, op) (rate(load_generator_operation_seconds_bucket{service=\"load-generator\"}[1m])))",
+          "legendFormat": "{{op}} p95",
+          "refId": "A"
+        }
+      ],
+      "title": "LoadGenerator: длительность фаз p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 97 },
+      "id": 22,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "{project=\"postgrescdcplatform\", service=\"load-generator\"}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "LoadGenerator: логи (Loki)",
       "type": "logs"
     }
   ],

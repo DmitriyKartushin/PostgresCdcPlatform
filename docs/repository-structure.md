@@ -65,6 +65,19 @@ PostgresCdcPlatform/
 │   │   │   └── IntegrationWriter.cs
 │   │   └── Properties/
 │   │
+│   ├── LoadGenerator/               # Генератор нагрузки CDC: INSERT → UPDATE → DELETE в prime_db
+│   │   ├── LoadGenerator.csproj
+│   │   ├── appsettings.json
+│   │   ├── Program.cs
+│   │   ├── LoadGeneratorService.cs  # Циклы INSERT/UPDATE/DELETE, маркер цикла, очистка при сбое/отмене
+│   │   ├── LoadGeneratorMetrics.cs  # Метрики load_generator_* (label service)
+│   │   ├── ILoadDataSource.cs
+│   │   ├── PostgresLoadDataSource.cs # NpgsqlBatch: три запроса в одной транзакции
+│   │   ├── Config/
+│   │   │   ├── LoadSettings.cs
+│   │   │   └── LoadSettingsValidator.cs
+│   │   └── Properties/
+│   │
 │   └── Shared/                      # Общие модели и инфраструктура
 │       ├── Shared.csproj
 │       ├── CdcMessage.cs
@@ -79,7 +92,7 @@ PostgresCdcPlatform/
 │
 ├── observability/                     # Локальный стек наблюдаемости (Prometheus, Grafana, Loki, Alloy)
 │   ├── prometheus/
-│   │   └── prometheus.yml             # Scrape-конфигурация (3 сервиса, kafka-exporter, prometheus)
+│   │   └── prometheus.yml             # Scrape-конфигурация (4 сервиса, kafka-exporter, prometheus)
 │   ├── loki/
 │   │   └── loki-config.yml            # Loki single-binary: filesystem, tsdb v13, retention 168h
 │   ├── alloy/
@@ -89,7 +102,7 @@ PostgresCdcPlatform/
 │       │   ├── datasources/datasources.yml   # Prometheus (default) и Loki
 │       │   └── dashboards/dashboards.yml     # Провайдер дашбордов (папка CDC)
 │       └── dashboards/
-│           └── cdc-pipeline.json      # Дашборд «CDC Pipeline» (uid cdc-pipeline, 19 панелей)
+│           └── cdc-pipeline.json      # Дашборд «CDC Pipeline» (uid cdc-pipeline, 22 панели)
 │
 ├── docs/
 │   ├── mssql.md
@@ -128,6 +141,11 @@ PostgresCdcPlatform/
 │   │   ├── IntegrationWriterTests.cs
 │   │   ├── PgTypeMappingTests.cs
 │   │   └── TestLogger.cs
+│   ├── LoadGenerator.Tests/           # 32 unit теста
+│   │   ├── LoadSettingsValidatorTests.cs
+│   │   ├── LoadGeneratorMetricsTests.cs
+│   │   ├── LoadGeneratorServiceTests.cs
+│   │   └── PostgresLoadDataSourceTests.cs
 │   └── IntegrationTests/              # 5 integration тестов
 │       ├── CdcIntegrationTests.cs
 │       └── IntegrationTests.csproj

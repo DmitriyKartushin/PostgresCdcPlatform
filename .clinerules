@@ -195,6 +195,7 @@ PostgreSQL WAL → PrimeCdcRouter → Kafka (prime.cdc) → AggregateEventPublis
 - `PrimeCdcRouter` — захват изменений из WAL PostgreSQL, публикация в Kafka
 - `AggregateEventPublisher` — агрегация строчных CDC-событий в доменные события
 - `KafkaDbSinkRouter` — запись доменных событий из Kafka в MSSQL
+- `LoadGenerator` — генератор нагрузки INSERT → UPDATE → DELETE в `prime_db` для проверки CDC под нагрузкой
 - `Shared` — общие модели (CdcMessage)
 
 ## 9.3 Ключевые решения

@@ -122,6 +122,13 @@ KafkaDbSinkRouter
 - проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
 - коммитит offset вручную (только после успешной обработки)
 
+**LoadGenerator** (генератор нагрузки, не CDC-сервис):
+
+- циклически пишет в `prime_db` серии INSERT → пауза → UPDATE → пауза → DELETE по таблицам `prime.contracts`, `prime.accounts`, `prime.payments`
+- каждый цикл помечает строки уникальным `product_code`-маркером `{ProductCode}_{runId}_{cycle}`
+- настраивается секцией `LoadGenerator` (`RowsPerPhase`, `Cycles`, паузы, `ProductCode`); `Cycles=0` — бесконечно
+- публикует метрики `load_generator_*` на `/metrics` и структурированные JSON-логи
+
 ---
 
 # 5. Поток данных
@@ -265,6 +272,7 @@ relations:
   /PrimeCdcRouter
   /AggregateEventPublisher
   /KafkaDbSinkRouter
+  /LoadGenerator
   /Shared
 ```
 
@@ -305,6 +313,12 @@ relations:
 
 - `Provider` (`Mssql` по умолчанию или `Postgres`), `ConnectionString` (MSSQL или PostgreSQL в зависимости от `Provider`), `Kafka` (`BootstrapServers`, `GroupId`, `Topics`, `DlqTopic`).
 - `Program.cs` валидирует настройки (включая `Provider`); при ошибке — `Environment.ExitCode = 1`.
+
+**LoadGenerator** (`appsettings.json`, секция `LoadGenerator`):
+
+- `ConnectionString` — подключение к `prime_db` (в compose — `prime_user`), `ProductCode` (по умолчанию `LOAD`), `RowsPerPhase` (по умолчанию `100`, максимум `10000`), `Cycles` (`0` — бесконечно), `PauseBetweenPhasesMs` (`1000`), `PauseBetweenCyclesMs` (`3000`).
+- `Program.cs` валидирует настройки (`LoadSettingsValidator`); при ошибке — `Environment.ExitCode = 1`.
+- В `docker-compose.yml` параметры можно переопределить переменными `LOAD_ROWS_PER_PHASE`, `LOAD_CYCLES`, `LOAD_PAUSE_PHASES_MS`, `LOAD_PAUSE_CYCLES_MS`.
 
 ---
 
@@ -351,16 +365,17 @@ MSSQL-схема создаётся `db/init/integration/01-init.sql` (серв�
 
 ## Все сервисы в Docker Compose
 
-Инфраструктура и три .NET-сервиса (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`) запускаются одной командой `docker compose up -d`. One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-init`, `kafka-init` выполняются первыми и должны завершиться с кодом 0; .NET-сервисы стартуют после них.
+Инфраструктура и четыре .NET-сервиса (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`, `LoadGenerator`) запускаются одной командой `docker compose up -d`. One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-init`, `kafka-init` выполняются первыми и должны завершиться с кодом 0; .NET-сервисы стартуют после них. `load-generator` генерирует фоновую нагрузку INSERT → UPDATE → DELETE в `prime_db` (число циклов задаётся `LOAD_CYCLES`: по умолчанию `0` — бесконечно, например `LOAD_CYCLES=1` — один цикл).
 
 Сборка Docker-образов .NET-сервисов (публикует сервисы на хосте в `artifacts/publish/` и собирает образы; нужно после первого клонирования и после изменений кода сервисов):
 
 ```powershell
-# Все три сервиса
+# Все четыре сервиса
 .\scripts\build-services.ps1
 
 # Только один сервис
 .\scripts\build-services.ps1 -Service PrimeCdcRouter
+.\scripts\build-services.ps1 -Service LoadGenerator
 ```
 
 Запуск и проверка статуса:
@@ -398,10 +413,10 @@ dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
 
 ```bash
 # Логи всех .NET-сервисов в реальном времени (с префиксом сервиса)
-docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher load-generator
 
 # Последние 100 строк каждого сервиса и далее в реальном времени
-docker compose logs -f --tail 100 prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+docker compose logs -f --tail 100 prime-cdc-router kafka-db-sink-router aggregate-event-publisher load-generator
 
 # Логи только одного сервиса
 docker compose logs -f aggregate-event-publisher
@@ -421,6 +436,7 @@ docker compose logs -f
 | `prime-cdc-router` | `Starting WAL reader (pgoutput)...`, `CDC INSERT/UPDATE/DELETE prime.{table} → prime.cdc`, `Published CDC message to prime.cdc: table=..., op=..., partition=[..], offset=...` |
 | `kafka-db-sink-router` | `CDC synced: product=prime entity=... key=... op=... before={...} after={...}` (значения полей до/после изменения в JSON; поля `product`, `entity`, `op`, `key`, `before`, `after` также в `State`) |
 | `aggregate-event-publisher` | `Published aggregate event: aggregateType=contract, aggregateId=..., eventType=..., partition=[..], offset=...` |
+| `load-generator` | `Load phase completed: op=INSERT/UPDATE/DELETE, marker=..., cycle=..., rows=..., durationMs=...`, `Load cycle completed: cycle=..., success=..., durationMs=..., marker=...` |
 
 Уровни логирования заданы в `appsettings.json` сервисов: `Default: Information` и `Debug` для `PrimeCdcRouter.WAL.WalReader`, `PrimeCdcRouter.Kafka.KafkaPublisher`, `AggregateEventPublisher.EventPublisher`. Ошибки и предупреждения видны в тех же JSON-логах (`"LogLevel":"Warning"`/`"Error"`; в Loki — метка `level="warn"`/`"fail"`).
 
@@ -467,19 +483,25 @@ cd src/KafkaDbSinkRouter
 dotnet run
 ```
 
+```bash
+cd src/LoadGenerator
+dotnet run
+```
+
 ---
 
 # 15. Тестирование
 
-Платформа имеет полное покрытие тестами — **251 unit-тест** в 3 проектах и **5 интеграционных тестов**.
+Платформа имеет полное покрытие тестами — **283 unit-теста** в 4 проектах и **5 интеграционных тестов**.
 
-## Unit тесты (251 тест, все проходят)
+## Unit тесты (283 теста, все проходят)
 
 | Проект | Тесты | Описание |
 |--------|-------|----------|
 | [`PrimeCdcRouter.Tests`](tests/PrimeCdcRouter.Tests/) | 47 | Маппинг таблиц (`MappingResolver`), маппинг строк pgoutput (`WalRowMapper`), сериализация CDC, Kafka publisher, наблюдаемость (`CdcMetrics`, `MetricsServerHost`) |
 | [`AggregateEventPublisher.Tests`](tests/AggregateEventPublisher.Tests/) | 80 | Consumer (DLQ, ручной коммит, пропуск неконфигурируемых таблиц, батчевый режим: батчевый lookup, коммит префикса, `Seek` при сбое, отключение батчей, `NormalizeAggregateId`), relations lookup (`IsConfigured`, `LookupIdsAsync`, `BuildSql`, конвертация типов), event publishing |
 | [`KafkaDbSinkRouter.Tests`](tests/KafkaDbSinkRouter.Tests/) | 124 | Integration writer (включая логирование `before`/`after`), repository MSSQL и PostgreSQL (валидация идентификаторов, SQL-диалекты, конвертация значений), `PostgresTimestampParser` |
+| [`LoadGenerator.Tests`](tests/LoadGenerator.Tests/) | 32 | Валидатор настроек, маркер цикла и циклы INSERT → UPDATE → DELETE (ошибки, отмена, очистка, `Cycles=0`), метрики `load_generator_*` |
 
 ## Integration тесты (5 тестов)
 
@@ -504,6 +526,7 @@ dotnet run
 dotnet test tests/PrimeCdcRouter.Tests/PrimeCdcRouter.Tests.csproj
 dotnet test tests/AggregateEventPublisher.Tests/AggregateEventPublisher.Tests.csproj
 dotnet test tests/KafkaDbSinkRouter.Tests/KafkaDbSinkRouter.Tests.csproj
+dotnet test tests/LoadGenerator.Tests/LoadGenerator.Tests.csproj
 
 # Интеграционные тесты (требует Docker)
 dotnet test tests/IntegrationTests/IntegrationTests.csproj
@@ -523,7 +546,7 @@ dotnet test tests/IntegrationTests/IntegrationTests.csproj
 | Alloy (`v1.23.0`) | внутри сети (UI `:12345`) | Сбор Docker-логов проекта → Loki |
 | kafka-exporter (`v1.12.0`) | http://localhost:9308/metrics | Метрики Kafka и consumer lag |
 
-Метрики всех трёх .NET-сервисов (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`) публикуются на `/metrics` (порт `Metrics:Port` / `Metrics__Port`, по умолчанию `9464`) через `prometheus-net`; общая инструментация — в [`src/Shared/Observability/`](src/Shared/Observability/) (`CdcMetrics`, `MetricsServerHost`). В конфигурации compose порт задан переменной `Metrics__Port: "9464"`, наружу порт не публикуется — Prometheus скрейпит сервисы по именам внутри `cdc-network`.
+Метрики всех четырёх .NET-сервисов (`PrimeCdcRouter`, `KafkaDbSinkRouter`, `AggregateEventPublisher`, `LoadGenerator`) публикуются на `/metrics` (порт `Metrics:Port` / `Metrics__Port`, по умолчанию `9464`) через `prometheus-net`; общая инструментация — в [`src/Shared/Observability/`](src/Shared/Observability/) (`CdcMetrics`, `MetricsServerHost`), метрики нагрузки — в [`src/LoadGenerator/LoadGeneratorMetrics.cs`](src/LoadGenerator/LoadGeneratorMetrics.cs). В конфигурации compose порт задан переменной `Metrics__Port: "9464"`, наружу порт не публикуется — Prometheus скрейпит сервисы по именам внутри `cdc-network`.
 
 Проверка:
 
@@ -551,8 +574,9 @@ curl -s http://localhost:3100/ready
 - `cdc_events_published_total{aggregate_type,event_type}` — AggregateEventPublisher;
 - `cdc_wal_events_total{service,op,topic}`, `cdc_wal_skipped_total{service,reason,table}`, `cdc_wal_errors_total` — PrimeCdcRouter;
 - `cdc_kafka_publish_errors_total`, `cdc_kafka_consume_errors_total`, `cdc_kafka_publish_seconds` — ошибки и задержки Kafka;
+- `load_generator_rows_total{service,op,result}`, `load_generator_operations_total{service,op,result}`, `load_generator_operation_seconds{service,op}`, `load_generator_cycles_total{service,result}` — генератор нагрузки (`service="load-generator"`);
 - встроенные `process_*` / `dotnet_*` / `system_runtime_*` и `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset` от kafka-exporter.
 
-Логи всех контейнеров проекта собираются Alloy (`observability/alloy/config.alloy`): Docker discovery с фильтром по `com.docker.compose.project=postgrescdcplatform`. JSON-логи .NET-сервисов разбираются в поля, уровень извлекается в метку `level`, а поля сообщений (`product`, `entity`, `op`, `key`, `before`, `after`, ...) становятся structured metadata Loki (фильтры вида `| entity="contracts"`). В Grafana доступны две панели логов («предупреждения и ошибки» и «логи CDC-сервисов»), а также Explore → Loki.
+Логи всех контейнеров проекта собираются Alloy (`observability/alloy/config.alloy`): Docker discovery с фильтром по `com.docker.compose.project=postgrescdcplatform`. JSON-логи .NET-сервисов разбираются в поля, уровень извлекается в метку `level`, а поля сообщений (`product`, `entity`, `op`, `key`, `before`, `after`, `marker`, `rows`, `cycle`, `success`, `durationMs`, ...) становятся structured metadata Loki (фильтры вида `| entity="contracts"`). В Grafana доступны панели логов («предупреждения и ошибки», «логи CDC-сервисов», «логи LoadGenerator»), а также Explore → Loki.
 
 👉 Полное описание метрик, логов, панелей дашборда и план алертов: [docs/architecture/observability.md](docs/architecture/observability.md)

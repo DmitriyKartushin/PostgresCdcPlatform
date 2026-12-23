@@ -4,10 +4,10 @@
 #   .\scripts\build-services.ps1 -Service PrimeCdcRouter
 # Then:
 #   docker compose up -d
-#   docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+#   docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher load-generator
 
 param(
-    [ValidateSet("All", "PrimeCdcRouter", "KafkaDbSinkRouter", "AggregateEventPublisher")]
+    [ValidateSet("All", "PrimeCdcRouter", "KafkaDbSinkRouter", "AggregateEventPublisher", "LoadGenerator")]
     [string]$Service = "All"
 )
 
@@ -20,6 +20,7 @@ $serviceMap = [ordered]@{
     "PrimeCdcRouter"          = "prime-cdc-router"
     "KafkaDbSinkRouter"       = "kafka-db-sink-router"
     "AggregateEventPublisher" = "aggregate-event-publisher"
+    "LoadGenerator"           = "load-generator"
 }
 
 if ($Service -eq "All") {

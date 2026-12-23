@@ -28,11 +28,11 @@ PostgreSQL (prime_db)
 docker compose up -d
 
 # Проверить статус (prime-init, integration-init и kafka-init должны завершиться с кодом 0,
-# три .NET-сервиса — быть Up)
+# четыре .NET-сервиса — быть Up)
 docker compose ps
 
 # Наблюдать логи сервисов в реальном времени
-docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher
+docker compose logs -f prime-cdc-router kafka-db-sink-router aggregate-event-publisher load-generator
 ```
 
 Если образы .NET-сервисов ещё не собраны или код менялся, сначала выполните `.\scripts\build-services.ps1` (публикация на хосте в `artifacts/publish/` + `docker compose build`).
@@ -105,7 +105,7 @@ One-shot сервисы `prime-init`, `integration-init`, `integration-postgres-
 | prometheus | localhost | 9090 | - | - |
 | loki | localhost | 3100 | - | - |
 | kafka-exporter | localhost | 9308 | - | - |
-| `/metrics` .NET-сервисов (внутри сети) | prime-cdc-router / kafka-db-sink-router / aggregate-event-publisher | 9464 | - | - |
+| `/metrics` .NET-сервисов (внутри сети) | prime-cdc-router / kafka-db-sink-router / aggregate-event-publisher / load-generator | 9464 | - | - |
 
 > `PLAINTEXT_HOST` слушает `127.0.0.1:9094` (для сервисов на хосте), `PLAINTEXT` — `kafka:9092` (для контейнеров и `kafka-init`).
 >

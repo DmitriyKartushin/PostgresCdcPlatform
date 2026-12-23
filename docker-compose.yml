@@ -312,6 +312,40 @@ services:
     restart: unless-stopped
 
   # ============================================
+  # Generator of CDC load: INSERT -> UPDATE -> DELETE cycles in prime_db.
+  # Parameters can be overridden via environment variables (defaults in appsettings.json):
+  #   LOAD_ROWS_PER_PHASE, LOAD_CYCLES, LOAD_PAUSE_PHASES_MS, LOAD_PAUSE_CYCLES_MS
+  # Logs: docker compose logs -f load-generator
+  # Metrics: http://load-generator:9464/metrics (inside cdc-network)
+  # ============================================
+  load-generator:
+    build:
+      context: .
+      dockerfile: src/Dockerfile
+      args:
+        PROJECT: LoadGenerator
+    container_name: load-generator
+    depends_on:
+      prime-init:
+        condition: service_completed_successfully
+    environment:
+      LoadGenerator__ConnectionString: "Host=prime-db;Port=5432;Database=prime_db;Username=prime_user;Password=prime_pass;GSS Encryption Mode=Disable"
+      LoadGenerator__ProductCode: "LOAD"
+      LoadGenerator__RowsPerPhase: "${LOAD_ROWS_PER_PHASE:-100}"
+      LoadGenerator__Cycles: "${LOAD_CYCLES:-0}"
+      LoadGenerator__PauseBetweenPhasesMs: "${LOAD_PAUSE_PHASES_MS:-1000}"
+      LoadGenerator__PauseBetweenCyclesMs: "${LOAD_PAUSE_CYCLES_MS:-3000}"
+      Metrics__Port: "9464"
+    networks:
+      - cdc-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # ============================================
   # Kafka UI
   # ============================================
   kafka-ui:
