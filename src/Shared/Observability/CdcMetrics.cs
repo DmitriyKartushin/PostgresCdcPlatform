@@ -133,6 +133,31 @@ public sealed class CdcMetrics
             Buckets = Histogram.ExponentialBuckets(0.001, 2, 14)
         });
 
+    private static readonly Counter OutboxEnqueuedTotal = Metrics.CreateCounter(
+        "cdc_outbox_enqueued_total",
+        "Записи outbox, созданные в одной транзакции с применением CDC-изменения в Integration DB.",
+        new CounterConfiguration { LabelNames = new[] { "service", "entity", "op" } });
+
+    private static readonly Counter OutboxPublishedTotal = Metrics.CreateCounter(
+        "cdc_outbox_published_total",
+        "Записи outbox, успешно опубликованные в Kafka.",
+        new CounterConfiguration { LabelNames = new[] { "service", "aggregate_type", "event_type" } });
+
+    private static readonly Counter OutboxFailedTotal = Metrics.CreateCounter(
+        "cdc_outbox_failed_total",
+        "Неудачные попытки публикации записи outbox (dead: true — попытки исчерпаны).",
+        new CounterConfiguration { LabelNames = new[] { "service", "dead" } });
+
+    private static readonly Gauge OutboxPendingGauge = Metrics.CreateGauge(
+        "cdc_outbox_pending",
+        "Количество записей outbox, ожидающих публикации (processed_at IS NULL AND dead_at IS NULL).",
+        new GaugeConfiguration { LabelNames = new[] { "service" } });
+
+    private static readonly Gauge OutboxDeadGauge = Metrics.CreateGauge(
+        "cdc_outbox_dead",
+        "Количество записей outbox, исчерпавших попытки публикации (dead_at IS NOT NULL).",
+        new GaugeConfiguration { LabelNames = new[] { "service" } });
+
     /// <summary>
     /// Создаёт набор метрик для сервиса.
     /// </summary>
@@ -282,6 +307,45 @@ public sealed class CdcMetrics
     /// <param name="stage">Этап ошибки (одна из констант <c>WalErrorStage*</c>).</param>
     public void RecordWalError(string? stage)
         => WalErrorsTotal.WithLabels(ServiceName, Label(stage)).Inc();
+
+    /// <summary>
+    /// Учитывает запись outbox, созданную вместе с применением CDC-изменения.
+    /// </summary>
+    /// <param name="entity">Сущность в формате <c>product.entity</c>.</param>
+    /// <param name="op">Операция CDC.</param>
+    public void RecordOutboxEnqueued(string? entity, string? op)
+        => OutboxEnqueuedTotal.WithLabels(ServiceName, Label(entity), NormalizeOp(op)).Inc();
+
+    /// <summary>
+    /// Учитывает успешную публикацию записи outbox в Kafka и её длительность.
+    /// </summary>
+    /// <param name="topic">Топик назначения.</param>
+    /// <param name="aggregateType">Тип агрегата.</param>
+    /// <param name="eventType">Тип события.</param>
+    /// <param name="durationSeconds">Длительность публикации в секундах.</param>
+    public void RecordOutboxPublished(string? topic, string? aggregateType, string? eventType, double durationSeconds)
+    {
+        OutboxPublishedTotal.WithLabels(ServiceName, Label(aggregateType), NormalizeOp(eventType)).Inc();
+        KafkaPublishSeconds.WithLabels(ServiceName, Label(topic)).Observe(ClampDuration(durationSeconds));
+    }
+
+    /// <summary>
+    /// Учитывает неудачную попытку публикации записи outbox.
+    /// </summary>
+    /// <param name="dead">true — попытки исчерпаны, запись помечена dead.</param>
+    public void RecordOutboxFailed(bool dead)
+        => OutboxFailedTotal.WithLabels(ServiceName, dead ? "true" : "false").Inc();
+
+    /// <summary>
+    /// Обновляет gauge'и состояния outbox.
+    /// </summary>
+    /// <param name="pending">Записей, ожидающих публикации.</param>
+    /// <param name="dead">Записей, исчерпавших попытки.</param>
+    public void SetOutboxCounts(long pending, long dead)
+    {
+        OutboxPendingGauge.WithLabels(ServiceName).Set(Math.Max(0, pending));
+        OutboxDeadGauge.WithLabels(ServiceName).Set(Math.Max(0, dead));
+    }
 
     private static string Label(string? value)
         => string.IsNullOrWhiteSpace(value) ? UnknownLabel : value.Trim();

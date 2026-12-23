@@ -387,8 +387,8 @@ public class CdcConsumerService : BackgroundService
 
         try
         {
-            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
-            if (cdcMessage == null)
+            var parsed = ParsePayload(message.Value);
+            if (parsed == null)
             {
                 _logger.LogWarning(
                     "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
@@ -398,6 +398,8 @@ public class CdcConsumerService : BackgroundService
                 item.DlqReason = CdcMetrics.DlqReasonDeserialization;
                 return;
             }
+
+            var cdcMessage = parsed.Value.Message;
 
             if (!_relationsLookup.IsConfigured(cdcMessage.Entity))
             {
@@ -420,7 +422,10 @@ public class CdcConsumerService : BackgroundService
 
             item.Message = cdcMessage;
             item.CurrentRow = currentRow;
-            item.NeedsLookup = true;
+            item.AggregateId = parsed.Value.AggregateId;
+            item.AggregateType = parsed.Value.AggregateType;
+            // Если ID агрегата уже пришёл в конверте prime.synced — lookup не нужен.
+            item.NeedsLookup = item.AggregateId == null;
         }
         catch (JsonException ex)
         {
@@ -448,7 +453,10 @@ public class CdcConsumerService : BackgroundService
     /// </summary>
     private async Task<string> ProcessBatchItemAsync(BatchItem item, CancellationToken cancellationToken)
     {
-        if (!item.NeedsLookup)
+        // Outcome задан только для терминальных исходов этапа подготовки (DLQ/skipped).
+        // Успешно подготовленный элемент (в т.ч. с готовым aggregateId из конверта,
+        // для которого lookup не требовался) имеет Outcome == null и должен быть опубликован.
+        if (item.Outcome != null)
         {
             if (item.Outcome == CdcMetrics.OutcomeDlq)
             {
@@ -457,10 +465,9 @@ public class CdcConsumerService : BackgroundService
                     item.DlqError ?? "Failed to process message",
                     item.DlqReason ?? CdcMetrics.DlqReasonProcessing,
                     cancellationToken);
-                return CdcMetrics.OutcomeDlq;
             }
 
-            return item.Outcome ?? CdcMetrics.OutcomeSkipped;
+            return item.Outcome;
         }
 
         var normalizedId = NormalizeAggregateId(item.AggregateId);
@@ -482,7 +489,7 @@ public class CdcConsumerService : BackgroundService
             // Публикуем событие агрегата
             var aggregateEvent = new AggregateEvent
             {
-                AggregateType = _aggregateType,
+                AggregateType = string.IsNullOrWhiteSpace(item.AggregateType) ? _aggregateType : item.AggregateType!,
                 AggregateId = normalizedId,
                 EventType = item.Message!.Op,
                 SourceEntity = item.Message.Entity,
@@ -514,8 +521,8 @@ public class CdcConsumerService : BackgroundService
 
         try
         {
-            var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(message.Value, JsonOptions);
-            if (cdcMessage == null)
+            var parsed = ParsePayload(message.Value);
+            if (parsed == null)
             {
                 _logger.LogWarning(
                     "Failed to deserialize CDC message: topic={Topic}, partition={Partition}, offset={Offset}",
@@ -523,6 +530,8 @@ public class CdcConsumerService : BackgroundService
                 await PublishToDlqAsync(result, "Failed to deserialize CDC message", CdcMetrics.DlqReasonDeserialization, cancellationToken);
                 return CdcMetrics.OutcomeDlq;
             }
+
+            var cdcMessage = parsed.Value.Message;
 
             if (!_relationsLookup.IsConfigured(cdcMessage.Entity))
             {
@@ -541,11 +550,14 @@ public class CdcConsumerService : BackgroundService
                 return CdcMetrics.OutcomeSkipped;
             }
 
-            var aggregateId = await _relationsLookup.LookupIdAsync(
-                cdcMessage.Entity,
-                currentRow,
-                _aggregateIdColumn,
-                cancellationToken);
+            // Для конверта prime.synced ID агрегата уже найден в sink до изменения строки;
+            // для сырого CDC-сообщения ищем его через relations lookup.
+            var aggregateId = parsed.Value.AggregateId
+                              ?? await _relationsLookup.LookupIdAsync(
+                                  cdcMessage.Entity,
+                                  currentRow,
+                                  _aggregateIdColumn,
+                                  cancellationToken);
             var normalizedId = NormalizeAggregateId(aggregateId);
             if (normalizedId == null)
             {
@@ -563,7 +575,9 @@ public class CdcConsumerService : BackgroundService
             // Публикуем событие агрегата
             var aggregateEvent = new AggregateEvent
             {
-                AggregateType = _aggregateType,
+                AggregateType = string.IsNullOrWhiteSpace(parsed.Value.AggregateType)
+                    ? _aggregateType
+                    : parsed.Value.AggregateType!,
                 AggregateId = normalizedId,
                 EventType = cdcMessage.Op,
                 SourceEntity = cdcMessage.Entity,
@@ -806,10 +820,42 @@ public class CdcConsumerService : BackgroundService
 
         public object? AggregateId { get; set; }
 
+        public string? AggregateType { get; set; }
+
         public string? Outcome { get; set; }
 
         public string? DlqError { get; set; }
 
         public string? DlqReason { get; set; }
+    }
+
+    /// <summary>
+    /// Разобранное сообщение входа: либо сырое CDC-сообщение из <c>prime.cdc</c>,
+    /// либо конверт <see cref="SyncedCdcEnvelope"/> из <c>prime.synced</c>.
+    /// </summary>
+    private readonly record struct ParsedPayload(CdcMessage Message, object? AggregateId, string? AggregateType);
+
+    /// <summary>
+    /// Разбирает входящий JSON: конверт <see cref="SyncedCdcEnvelope"/> (есть свойство <c>cdc</c>)
+    /// или сырое <see cref="CdcMessage"/>. Возвращает null, если JSON пуст.
+    /// </summary>
+    private static ParsedPayload? ParsePayload(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("cdc", out _))
+        {
+            var envelope = JsonSerializer.Deserialize<SyncedCdcEnvelope>(json, JsonOptions);
+            if (envelope?.Cdc == null)
+                return null;
+
+            return new ParsedPayload(
+                envelope.Cdc,
+                envelope.AggregateId,
+                string.IsNullOrWhiteSpace(envelope.AggregateType) ? null : envelope.AggregateType);
+        }
+
+        var cdcMessage = JsonSerializer.Deserialize<CdcMessage>(json, JsonOptions);
+        return cdcMessage == null ? null : new ParsedPayload(cdcMessage, null, null);
     }
 }

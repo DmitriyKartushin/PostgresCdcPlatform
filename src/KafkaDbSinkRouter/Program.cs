@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using KafkaDbSinkRouter;
 using KafkaDbSinkRouter.Config;
+using KafkaDbSinkRouter.Outbox;
 using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Shared;
@@ -44,24 +45,49 @@ try
 
     // Register services
     builder.Services.AddSingleton(appSettings.Kafka);
+    builder.Services.AddSingleton(appSettings.Outbox);
     builder.Services.AddSingleton(new CdcMetrics("kafka-db-sink-router"));
 
     // Выбор провайдера целевой БД: MSSQL (по умолчанию) или PostgreSQL.
+    // Один экземпляр репозитория регистрируется и как IIntegrationRepository, и как IOutboxStore.
+    OutboxSettings? outboxSettings = appSettings.Outbox.Enabled ? appSettings.Outbox : null;
+
     if (usePostgres)
     {
-        builder.Services.AddSingleton<IIntegrationRepository>(sp =>
+        builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILogger<PostgresIntegrationRepository>>();
-            return new PostgresIntegrationRepository(appSettings.ConnectionString, logger);
+            return new PostgresIntegrationRepository(appSettings.ConnectionString, logger, outboxSettings);
         });
+        builder.Services.AddSingleton<IIntegrationRepository>(sp => sp.GetRequiredService<PostgresIntegrationRepository>());
+        builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<PostgresIntegrationRepository>());
     }
     else
     {
-        builder.Services.AddSingleton<IIntegrationRepository>(sp =>
+        builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILogger<IntegrationRepository>>();
-            return new IntegrationRepository(appSettings.ConnectionString, logger);
+            return new IntegrationRepository(appSettings.ConnectionString, logger, outboxSettings);
         });
+        builder.Services.AddSingleton<IIntegrationRepository>(sp => sp.GetRequiredService<IntegrationRepository>());
+        builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<IntegrationRepository>());
+    }
+
+    if (appSettings.Outbox.Enabled)
+    {
+        builder.Services.AddSingleton<OutboxPublisher>(sp =>
+        {
+            var store = sp.GetRequiredService<IOutboxStore>();
+            var logger = sp.GetRequiredService<ILogger<OutboxPublisher>>();
+            var metrics = sp.GetRequiredService<CdcMetrics>();
+            return new OutboxPublisher(
+                store,
+                appSettings.Outbox,
+                appSettings.Kafka.BootstrapServers,
+                logger,
+                metrics);
+        });
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxPublisher>());
     }
 
     builder.Services.AddSingleton<IDeadLetterPublisher>(sp =>
@@ -152,6 +178,28 @@ static string? ValidateSettings(AppSettings settings)
 
     if (string.IsNullOrWhiteSpace(settings.Kafka.DlqTopic))
         return "Kafka:DlqTopic must not be empty";
+
+    var outbox = settings.Outbox;
+    if (outbox != null && outbox.Enabled)
+    {
+        if (string.IsNullOrWhiteSpace(outbox.AggregateType))
+            return "Outbox:AggregateType must not be empty";
+
+        if (string.IsNullOrWhiteSpace(outbox.AggregateIdColumn))
+            return "Outbox:AggregateIdColumn must not be empty";
+
+        if (string.IsNullOrWhiteSpace(outbox.Topic))
+            return "Outbox:Topic must not be empty";
+
+        if (outbox.BatchSize <= 0)
+            return "Outbox:BatchSize must be greater than 0";
+
+        if (outbox.PollIntervalMs <= 0)
+            return "Outbox:PollIntervalMs must be greater than 0";
+
+        if (outbox.MaxAttempts <= 0)
+            return "Outbox:MaxAttempts must be greater than 0";
+    }
 
     return null;
 }

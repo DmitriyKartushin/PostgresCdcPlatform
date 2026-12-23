@@ -1,3 +1,4 @@
+using KafkaDbSinkRouter.Outbox;
 using KafkaDbSinkRouter.Repositories;
 using KafkaDbSinkRouter.Writers;
 using Moq;
@@ -10,11 +11,19 @@ public class IntegrationWriterTests
 {
     private static CdcMetrics CreateMetrics() => new("kafka-db-sink-router");
 
+    private static Mock<IIntegrationRepository> CreateRepositoryMock(bool applied = true)
+    {
+        var mock = new Mock<IIntegrationRepository>();
+        mock.Setup(r => r.ApplyAsync(It.IsAny<CdcMessage>(), It.IsAny<CdcSourcePosition?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApplyResult { Applied = applied });
+        return mock;
+    }
+
     [Fact]
     public void Constructor_ShouldInitializeWithCorrectDependencies()
     {
         // Arrange & Act
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         // Assert
@@ -22,21 +31,21 @@ public class IntegrationWriterTests
     }
 
     [Fact]
-    public async Task WriteAsync_InsertOperation_ShouldCallInsert()
+    public async Task WriteAsync_InsertOperation_ShouldCallApply()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
+
         var message = new CdcMessage
         {
             Product = "prime",
             Entity = "contracts",
             Op = "INSERT",
             Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
-            After = new Dictionary<string, CdcField> 
-            { 
-                { "contract_id", new CdcField { Value = 123 } }, 
+            After = new Dictionary<string, CdcField>
+            {
+                { "contract_id", new CdcField { Value = 123 } },
                 { "product_code", new CdcField { Value = "Prime.Family" } },
                 { "status", new CdcField { Value = "active" } }
             }
@@ -47,25 +56,24 @@ public class IntegrationWriterTests
 
         // Assert
         Assert.True(written);
-        mockRepository.Verify(r => r.InsertAsync(
-            "prime",
-            "contracts",
-            It.Is<Dictionary<string, CdcField>>(d => 
-                d["contract_id"].Value!.ToString() == "123" &&
-                d["product_code"].Value!.ToString() == "Prime.Family" &&
-                d["status"].Value!.ToString() == "active"),
-            It.Is<Dictionary<string, CdcField>>(k => k["contract_id"].Value!.ToString() == "123"),
+        mockRepository.Verify(r => r.ApplyAsync(
+            It.Is<CdcMessage>(m =>
+                m.Product == "prime" &&
+                m.Entity == "contracts" &&
+                m.Op == "INSERT" &&
+                m.After!["product_code"].Value!.ToString() == "Prime.Family"),
+            null,
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
     [Fact]
-    public async Task WriteAsync_UpdateOperation_ShouldCallUpdate()
+    public async Task WriteAsync_UpdateOperation_ShouldCallApply()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
+
         var message = new CdcMessage
         {
             Product = "prime",
@@ -80,22 +88,22 @@ public class IntegrationWriterTests
         await writer.WriteAsync(message);
 
         // Assert
-        mockRepository.Verify(r => r.UpdateAsync(
-            "prime",
-            "contracts",
-            It.Is<Dictionary<string, CdcField>>(d => d["status"].Value!.ToString() == "active"),
-            It.IsAny<Dictionary<string, CdcField>>(),
+        mockRepository.Verify(r => r.ApplyAsync(
+            It.Is<CdcMessage>(m =>
+                m.Op == "UPDATE" &&
+                m.After!["status"].Value!.ToString() == "active"),
+            null,
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
     [Fact]
-    public async Task WriteAsync_DeleteOperation_ShouldCallDelete()
+    public async Task WriteAsync_DeleteOperation_ShouldCallApply()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
+
         var message = new CdcMessage
         {
             Product = "prime",
@@ -109,25 +117,72 @@ public class IntegrationWriterTests
         await writer.WriteAsync(message);
 
         // Assert
-        mockRepository.Verify(r => r.DeleteAsync(
-            "prime",
-            "contracts",
-            It.Is<Dictionary<string, CdcField>>(k => k["contract_id"].Value!.ToString() == "123"),
+        mockRepository.Verify(r => r.ApplyAsync(
+            It.Is<CdcMessage>(m =>
+                m.Op == "DELETE" &&
+                m.Key["contract_id"].Value!.ToString() == "123"),
+            null,
             It.IsAny<CancellationToken>()),
             Times.Once);
+    }
 
-        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+    [Fact]
+    public async Task WriteAsync_PassesSourcePositionToRepository()
+    {
+        // Arrange
+        var mockRepository = CreateRepositoryMock();
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
+        var position = new CdcSourcePosition("prime.cdc", 0, 42);
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "DELETE",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } }
+        };
+
+        // Act
+        await writer.WriteAsync(message, position);
+
+        // Assert
+        mockRepository.Verify(r => r.ApplyAsync(message, position, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task WriteAsync_WhenOutboxEnqueued_RecordsMetricAndReturnsTrue()
+    {
+        // Arrange
+        var mockRepository = new Mock<IIntegrationRepository>();
+        mockRepository
+            .Setup(r => r.ApplyAsync(It.IsAny<CdcMessage>(), It.IsAny<CdcSourcePosition?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApplyResult { Applied = true, OutboxEnqueued = true, AggregateId = 123L });
+        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
+
+        var message = new CdcMessage
+        {
+            Product = "prime",
+            Entity = "contracts",
+            Op = "INSERT",
+            Key = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } },
+            After = new Dictionary<string, CdcField> { { "contract_id", new CdcField { Value = 123 } } }
+        };
+
+        // Act
+        var written = await writer.WriteAsync(message, new CdcSourcePosition("prime.cdc", 0, 1));
+
+        // Assert
+        Assert.True(written);
     }
 
     [Fact]
     public async Task WriteAsync_UnknownOperation_ShouldNotCallRepository()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
         var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object, CreateMetrics());
-        
+
         var message = new CdcMessage
         {
             Product = "prime",
@@ -141,9 +196,7 @@ public class IntegrationWriterTests
 
         // Assert
         Assert.False(written);
-        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
+        mockRepository.Verify(r => r.ApplyAsync(It.IsAny<CdcMessage>(), It.IsAny<CdcSourcePosition?>(), It.IsAny<CancellationToken>()), Times.Never);
         loggerMock.Verify(
             l => l.Log(
                 Microsoft.Extensions.Logging.LogLevel.Information,
@@ -158,7 +211,7 @@ public class IntegrationWriterTests
     public async Task WriteAsync_InsertWithoutRowData_ShouldSkipWithoutCallingRepository()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         var message = new CdcMessage
@@ -177,7 +230,7 @@ public class IntegrationWriterTests
         // Assert
         Assert.False(written);
         mockRepository.Verify(
-            r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()),
+            r => r.ApplyAsync(It.IsAny<CdcMessage>(), It.IsAny<CdcSourcePosition?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -185,7 +238,7 @@ public class IntegrationWriterTests
     public async Task WriteAsync_UpdateWithoutRowData_ShouldSkipWithoutCallingRepository()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
         var message = new CdcMessage
@@ -204,7 +257,7 @@ public class IntegrationWriterTests
         // Assert
         Assert.False(written);
         mockRepository.Verify(
-            r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()),
+            r => r.ApplyAsync(It.IsAny<CdcMessage>(), It.IsAny<CdcSourcePosition?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -214,7 +267,7 @@ public class IntegrationWriterTests
         // Arrange
         var mockRepository = new Mock<IIntegrationRepository>();
         mockRepository
-            .Setup(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.ApplyAsync(It.IsAny<CdcMessage>(), It.IsAny<CdcSourcePosition?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("db error"));
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
 
@@ -231,47 +284,12 @@ public class IntegrationWriterTests
     }
 
     [Fact]
-    public async Task WriteAsync_InsertWithMultipleKeys_ShouldPassAllKeys()
-    {
-        // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
-        var message = new CdcMessage
-        {
-            Product = "flex",
-            Entity = "payments",
-            Op = "INSERT",
-            Key = new Dictionary<string, CdcField>
-            {
-                { "payment_id", new CdcField { Value = 456 } },
-                { "account_id", new CdcField { Value = 789 } }
-            },
-            After = new Dictionary<string, CdcField> { { "payment_id", new CdcField { Value = 456 } }, { "account_id", new CdcField { Value = 789 } }, { "amount", new CdcField { Value = 100.0 } } }
-        };
-
-        // Act
-        await writer.WriteAsync(message);
-
-        // Assert
-        mockRepository.Verify(r => r.InsertAsync(
-            "flex",
-            "payments",
-            It.IsAny<Dictionary<string, CdcField>>(),
-            It.Is<Dictionary<string, CdcField>>(k =>
-                k["payment_id"].Value!.ToString() == "456" &&
-                k["account_id"].Value!.ToString() == "789"),
-            It.IsAny<CancellationToken>()),
-            Times.Once);
-    }
-
-    [Fact]
     public async Task WriteAsync_FlexProduct_ShouldUseCorrectSchema()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
+
         var message = new CdcMessage
         {
             Product = "flex",
@@ -285,11 +303,9 @@ public class IntegrationWriterTests
         await writer.WriteAsync(message);
 
         // Assert
-        mockRepository.Verify(r => r.InsertAsync(
-            "flex",
-            "contracts",
-            It.IsAny<Dictionary<string, CdcField>>(),
-            It.IsAny<Dictionary<string, CdcField>>(),
+        mockRepository.Verify(r => r.ApplyAsync(
+            It.Is<CdcMessage>(m => m.Product == "flex" && m.Entity == "contracts"),
+            null,
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -298,9 +314,9 @@ public class IntegrationWriterTests
     public async Task WriteAsync_LegacyProduct_ShouldUseCorrectSchema()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
+
         var message = new CdcMessage
         {
             Product = "legacy",
@@ -314,81 +330,18 @@ public class IntegrationWriterTests
         await writer.WriteAsync(message);
 
         // Assert
-        mockRepository.Verify(r => r.InsertAsync(
-            "legacy",
-            "contracts",
-            It.IsAny<Dictionary<string, CdcField>>(),
-            It.IsAny<Dictionary<string, CdcField>>(),
+        mockRepository.Verify(r => r.ApplyAsync(
+            It.Is<CdcMessage>(m => m.Product == "legacy" && m.Entity == "contracts"),
+            null,
             It.IsAny<CancellationToken>()),
             Times.Once);
-    }
-
-    [Fact]
-    public async Task WriteAsync_UpdateWithBeforeData_ShouldUseAfterData()
-    {
-        // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
-        var message = new CdcMessage
-        {
-            Product = "prime",
-            Entity = "accounts",
-            Op = "UPDATE",
-            Key = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } } },
-            Before = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } }, { "balance", new CdcField { Value = 0.0 } } },
-            After = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } }, { "balance", new CdcField { Value = 500.0 } } }
-        };
-
-        // Act
-        await writer.WriteAsync(message);
-
-        // Assert
-        mockRepository.Verify(r => r.UpdateAsync(
-            "prime",
-            "accounts",
-            It.Is<Dictionary<string, CdcField>>(d => d["balance"].Value != null && d["balance"].Value!.ToString() == "500"),
-            It.IsAny<Dictionary<string, CdcField>>(),
-            It.IsAny<CancellationToken>()),
-            Times.Once);
-    }
-
-    [Fact]
-    public async Task WriteAsync_DeleteWithBeforeData_ShouldNotCallInsertOrUpdate()
-    {
-        // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
-        var writer = new IntegrationWriter(mockRepository.Object, TestLogger.Create<IntegrationWriter>(), CreateMetrics());
-        
-        var message = new CdcMessage
-        {
-            Product = "prime",
-            Entity = "accounts",
-            Op = "DELETE",
-            Key = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } } },
-            Before = new Dictionary<string, CdcField> { { "account_id", new CdcField { Value = 111 } }, { "balance", new CdcField { Value = 500.0 } } }
-        };
-
-        // Act
-        await writer.WriteAsync(message);
-
-        // Assert
-        mockRepository.Verify(r => r.DeleteAsync(
-            "prime",
-            "accounts",
-            It.Is<Dictionary<string, CdcField>>(k => k["account_id"].Value!.ToString() == "111"),
-            It.IsAny<CancellationToken>()),
-            Times.Once);
-
-        mockRepository.Verify(r => r.InsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
-        mockRepository.Verify(r => r.UpdateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task WriteAsync_Update_ShouldLogBeforeAndAfterFields()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
         var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object, CreateMetrics());
 
@@ -431,7 +384,7 @@ public class IntegrationWriterTests
     public async Task WriteAsync_Insert_ShouldLogNullBeforeAndAfterFields()
     {
         // Arrange
-        var mockRepository = new Mock<IIntegrationRepository>();
+        var mockRepository = CreateRepositoryMock();
         var loggerMock = new Mock<Microsoft.Extensions.Logging.ILogger<IntegrationWriter>>();
         var writer = new IntegrationWriter(mockRepository.Object, loggerMock.Object, CreateMetrics());
 

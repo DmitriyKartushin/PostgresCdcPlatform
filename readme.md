@@ -55,9 +55,10 @@ CDC обеспечивает:
 - интеграционного шлюза
 
 ```
-PostgreSQL (Prime)  ──► PrimeCdcRouter  ──► prime.cdc ──┬──► KafkaDbSinkRouter ──► IntegrationDB
-                                                         │
-                                                         └──► AggregateEventPublisher ──► contract.events
+PostgreSQL (Prime)  ──► PrimeCdcRouter  ──► prime.cdc ──► KafkaDbSinkRouter ──► IntegrationDB (prime.outbox)
+                                                                                            │ OutboxPublisher
+                                                                                            ▼
+                                                                                   prime.synced ──► AggregateEventPublisher ──► contract.events
 ```
 
 ---
@@ -105,8 +106,8 @@ KafkaDbSinkRouter
 
 **AggregateEventPublisher:**
 
-- читает `prime.cdc`
-- использует Domain Relation Map (DRM) для нахождения `contract_id`
+- читает `prime.synced` — конверт `SyncedCdcEnvelope` с готовым `aggregateId` (outbox, записанный в одной транзакции с Integration DB)
+- для сырых `CdcMessage` (без поля `cdc`) использует Domain Relation Map (DRM) для нахождения `contract_id`
 - пропускает изменения таблиц, которых нет в секции `relations` конфигурации (без публикации и без DLQ)
 - публикует события в `contract.events` для внешней системы
 - проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
@@ -117,6 +118,7 @@ KafkaDbSinkRouter
 
 - читает `prime.cdc`
 - записывает данные в Integration Database (MSSQL или PostgreSQL — выбор через `Provider`)
+- в той же транзакции пишет запись в `prime.outbox`; `OutboxPublisher` публикует конверт синхронизированного события в `prime.synced` (событие не попадает в Kafka раньше записи в Integration DB)
 - использует схему `[product].[entity]` для таблиц
 - идемпотентно применяет INSERT/UPDATE/DELETE (повторная обработка безопасна, отдельный журнал offset'ов не ведётся)
 - проблемные сообщения отправляет в DLQ `prime.cdc.dlq`
@@ -155,11 +157,12 @@ KafkaDbSinkRouter
 
 | Топик | Назначение |
 |-------|------------|
-| `prime.cdc` | CDC-события продуктового домена Prime |
+| `prime.cdc` | CDC-события продуктового домена Prime (1 партиция — порядок изменений) |
+| `prime.synced` | Синхронизированные CDC-события из outbox Integration DB (1 партиция) |
 | `contract.events` | События агрегатов для внешних систем |
 | `prime.cdc.dlq` | Dead Letter Queue для сообщений, не прошедших обработку |
 
-`docker-compose.yml` создаёт топики `prime.cdc`, `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq` (сообщения `flex.cdc` и `legacy.cdc` пока не используются: mapping настроен только для `prime`).
+`docker-compose.yml` создаёт топики `prime.cdc` (1 партиция), `prime.synced` (1 партиция), `flex.cdc`, `legacy.cdc`, `contract.events`, `prime.cdc.dlq` (сообщения `flex.cdc` и `legacy.cdc` пока не используются: mapping настроен только для `prime`).
 
 ---
 
@@ -407,7 +410,7 @@ dotnet run --project src/KafkaDbSinkRouter/KafkaDbSinkRouter.csproj
 
 Либо в `docker-compose.yml` в `environment` сервиса `kafka-db-sink-router` заменить `Provider`/`ConnectionString` на закомментированные значения для `integration-postgres` (и сменить `Kafka__GroupId`, если оба sink работают одновременно). Проверка данных: `docker exec integration-postgres psql -U integration_user -d integration_db -c "SELECT * FROM prime.contracts;"`.
 
-> При старте новой consumer group (`AutoOffsetReset = Earliest`) sink воспроизводит всю историю топика (повторная запись безопасна благодаря идемпотентности); события из разных партиций (`contracts`/`accounts`/`payments` партиционируются по ключу) могут прийти не в порядке FK-зависимостей — такие сообщения уходят в DLQ (`prime.cdc.dlq`) и не блокируют остальные.
+> При старте новой consumer group (`AutoOffsetReset = Earliest`) sink воспроизводит всю историю топика (повторная запись безопасна благодаря идемпотентности). `prime.cdc` создаётся с одной партицией: это сохраняет порядок CDC-изменений (включая порядок FK-зависимостей `contracts` → `accounts` → `payments`). Если топик уже существовал с несколькими партициями, `kafka-init` выведет предупреждение — топик нужно пересоздать вручную (см. лог `kafka-init`).
 
 ## Логи сервисов
 

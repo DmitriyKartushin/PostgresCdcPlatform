@@ -25,6 +25,109 @@ public class CdcConsumerServiceTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WithSyncedEnvelope_ShouldPublishUsingEnvelopeAggregateIdWithoutLookup()
+    {
+        // Arrange
+        var cdcMessage = new CdcMessage
+        {
+            Table = "payments",
+            Op = "DELETE",
+            Key = new Dictionary<string, CdcField>
+            {
+                { "payment_id", new CdcField { Value = 10, Type = "bigint" } }
+            },
+            TsMs = 5000
+        };
+        var envelope = new SyncedCdcEnvelope
+        {
+            AggregateType = "contract",
+            AggregateId = 777L,
+            Cdc = cdcMessage,
+            SourceTopic = "prime.cdc",
+            SourcePartition = 0,
+            SourceOffset = 42
+        };
+        var json = JsonSerializer.Serialize(envelope);
+        var consumerMock = CreateConsumerMock(json);
+        var service = CreateService(consumerMock.Object);
+        AggregateEvent? published = null;
+        _eventPublisherMock
+            .Setup(x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<AggregateEvent, CancellationToken>((e, _) => published = e)
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _relationsLookupMock.Verify(
+            x => x.LookupIdAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, CdcField>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        Assert.NotNull(published);
+        Assert.Equal(777L, published!.AggregateId);
+        Assert.Equal("contract", published.AggregateType);
+        Assert.Equal("payments", published.SourceEntity);
+        Assert.Equal("DELETE", published.SourceOp);
+        consumerMock.Verify(x => x.Commit(It.IsAny<ConsumeResult<string, string>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_BatchMode_WithSyncedEnvelope_ShouldPublishWithoutLookup()
+    {
+        // Arrange: первое сообщение — конверт с готовым aggregateId, второе — сырое CDC.
+        var envelope = new SyncedCdcEnvelope
+        {
+            AggregateType = "contract",
+            AggregateId = 777L,
+            Cdc = new CdcMessage
+            {
+                Product = "prime",
+                Table = "payments",
+                Op = "DELETE",
+                Key = new Dictionary<string, CdcField>
+                {
+                    { "payment_id", new CdcField { Value = 10, Type = "bigint" } }
+                },
+                TsMs = 5000
+            },
+            SourceTopic = "prime.cdc",
+            SourcePartition = 0,
+            SourceOffset = 42
+        };
+        var first = CreateConsumeResult(JsonSerializer.Serialize(envelope), offset: 1, topic: "prime.synced");
+        var second = CreateConsumeResult(CreateCdcJson("contracts", "contract_id", 456L, 2000), offset: 2, topic: "prime.synced");
+        var consumerMock = CreateBatchConsumerMock(first, second);
+        var service = CreateService(consumerMock.Object, batchSize: 2);
+        var publishedIds = new List<object>();
+
+        consumerMock
+            .Setup(x => x.Commit(It.IsAny<IEnumerable<TopicPartitionOffset>>()));
+
+        _relationsLookupMock
+            .Setup(x => x.LookupIdsAsync(
+                It.IsAny<IReadOnlyList<RelationsLookupRequest>>(),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<object?>)new object?[] { 456L });
+        _eventPublisherMock
+            .Setup(x => x.PublishAsync(It.IsAny<AggregateEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<AggregateEvent, CancellationToken>((e, _) => publishedIds.Add(e.AggregateId))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        await RunServiceAsync(service);
+
+        // Assert
+        _relationsLookupMock.Verify(
+            x => x.LookupIdsAsync(
+                It.Is<IReadOnlyList<RelationsLookupRequest>>(r => r.Count == 1 && r[0].Entity == "contracts"),
+                DefaultAggregateIdColumn,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        Assert.Equal(new object[] { 777L, 456L }, publishedIds);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WithInvalidJson_ShouldSendToDlqAndCommit()
     {
         // Arrange

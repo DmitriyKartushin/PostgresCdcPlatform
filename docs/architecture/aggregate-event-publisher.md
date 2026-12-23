@@ -45,6 +45,8 @@ CDC-пайплайн (`PrimeCdcRouter`) публикует изменения н
 - `ConsumeException` и `KafkaException` при чтении логируются, цикл продолжается
 - `CommitSafely` ловит `KafkaException` при коммите и логирует ошибку
 
+> **Важно (outbox):** в рабочем пайплайне AEP читает топик `prime.synced`, куда `OutboxPublisher` (в `KafkaDbSinkRouter`) публикует конверт [`SyncedCdcEnvelope`](../../src/Shared/SyncedCdcEnvelope.cs) (`aggregateType`, `aggregateId`, `cdc`, `sourceTopic/Partition/Offset`). Если в JSON есть поле `cdc`, AEP берёт `aggregateId` и `aggregateType` из конверта и **не выполняет** `RelationsLookup` (ID уже найден в sink до изменения строки, включая `DELETE`). Сообщения без `cdc` (сырой `CdcMessage`, например из `prime.cdc`) обрабатываются прежним путём через lookup. Это гарантирует, что событие агрегата публикуется только после записи изменения в Integration DB.
+
 **Важно:** Если в сообщении нет ни `After`, ни `Before`, ни `Key` (пустая строка), обработка пропускается с debug-логом, offset коммитится.
 
 #### Батчевая обработка

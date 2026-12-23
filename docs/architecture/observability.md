@@ -68,6 +68,11 @@
 | `cdc_kafka_publish_seconds` | histogram | `service`, `topic` | `KafkaPublisher` (router), `EventPublisher` (AEP) | Время публикации сообщения в Kafka |
 | `cdc_sink_writes_total` | counter | `service`, `entity`, `op`, `result` | `IntegrationWriter` (sink) | Записи CDC-событий в Integration DB. `entity` = `{Product}.{Entity}` (например, `prime.contracts`), `op` = `INSERT`/`UPDATE`/`DELETE`/`UNKNOWN`, `result` = `ok`/`skipped`/`error` |
 | `cdc_sink_write_seconds` | histogram | `service`, `entity`, `op` | `IntegrationWriter` (sink) | Длительность записи в Integration DB (`ok` и `error`) |
+| `cdc_outbox_enqueued_total` | counter | `service`, `entity`, `op` | `IntegrationWriter` (sink) | Записи outbox, созданные в одной транзакции с применением CDC-изменения в Integration DB |
+| `cdc_outbox_published_total` | counter | `service`, `aggregate_type`, `event_type` | `OutboxPublisher` (sink) | Записи outbox, успешно опубликованные в `prime.synced` |
+| `cdc_outbox_failed_total` | counter | `service`, `dead` | `OutboxPublisher` (sink) | Неудачные попытки публикации outbox (`dead="true"` — попытки исчерпаны) |
+| `cdc_outbox_pending` | gauge | `service` | `OutboxPublisher` (sink) | Количество записей outbox, ожидающих публикации |
+| `cdc_outbox_dead` | gauge | `service` | `OutboxPublisher` (sink) | Количество записей outbox, исчерпавших попытки публикации |
 | `cdc_events_published_total` | counter | `service`, `aggregate_type`, `event_type` | `EventPublisher` (AEP) | Опубликованные события агрегатов (`event_type` = операция CDC) |
 | `cdc_wal_events_total` | counter | `service`, `op`, `topic` | `KafkaPublisher` (router) | CDC-сообщения, опубликованные из WAL в Kafka |
 | `cdc_wal_skipped_total` | counter | `service`, `reason`, `table` | `WalReader` (router) | Изменения WAL, пропущенные без публикации. `reason`: `no_mapping` (таблицы нет в маппинге), `unknown_relation` (relation ещё не получен), `delete_without_key` (DELETE без данных ключа); `table` = `schema.table` или `unknown` |

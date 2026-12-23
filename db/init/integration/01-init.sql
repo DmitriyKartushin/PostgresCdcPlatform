@@ -96,3 +96,36 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_payments_account_id' AND object_id = OBJECT_ID('prime.payments'))
     CREATE INDEX idx_payments_account_id ON prime.payments(account_id);
 GO
+
+------------------------------------------------------------
+-- prime.outbox — транзакционный outbox (событие пишется в одной
+-- транзакции с изменением Integration DB, публикуется OutboxPublisher
+-- в топик prime.synced).
+------------------------------------------------------------
+IF OBJECT_ID('prime.outbox', 'U') IS NULL
+CREATE TABLE prime.outbox (
+    outbox_id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    source_topic NVARCHAR(255) NOT NULL,
+    source_partition INT NOT NULL,
+    source_offset BIGINT NOT NULL,
+    aggregate_type NVARCHAR(100) NOT NULL,
+    aggregate_id NVARCHAR(255) NOT NULL,
+    event_type NVARCHAR(20) NOT NULL,
+    source_entity NVARCHAR(100) NOT NULL,
+    payload NVARCHAR(MAX) NOT NULL,
+    created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    attempts INT NOT NULL DEFAULT 0,
+    next_attempt_at DATETIME2 NULL,
+    processed_at DATETIME2 NULL,
+    dead_at DATETIME2 NULL,
+    last_error NVARCHAR(MAX) NULL
+);
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'ux_outbox_source' AND object_id = OBJECT_ID('prime.outbox'))
+    CREATE UNIQUE INDEX ux_outbox_source ON prime.outbox(source_topic, source_partition, source_offset);
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'ix_outbox_pending' AND object_id = OBJECT_ID('prime.outbox'))
+    CREATE INDEX ix_outbox_pending ON prime.outbox(processed_at, dead_at, next_attempt_at) INCLUDE (attempts, outbox_id);
+GO

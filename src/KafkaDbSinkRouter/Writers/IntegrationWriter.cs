@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using KafkaDbSinkRouter.Outbox;
 using KafkaDbSinkRouter.Repositories;
 using Shared;
 using Shared.Observability;
@@ -44,9 +45,13 @@ public class IntegrationWriter
     /// Сообщения с неизвестной операцией или пустыми данными пропускаются без логирования "synced".
     /// </summary>
     /// <param name="message">CDC-сообщение.</param>
+    /// <param name="sourcePosition">Позиция сообщения в Kafka-источнике (для идемпотентности outbox).</param>
     /// <param name="cancellationToken">Токен отмены.</param>
     /// <returns><c>true</c> — событие записано в БД; <c>false</c> — событие пропущено (нет данных строки или неизвестная операция).</returns>
-    public async Task<bool> WriteAsync(CdcMessage message, CancellationToken cancellationToken = default)
+    public async Task<bool> WriteAsync(
+        CdcMessage message,
+        CdcSourcePosition? sourcePosition = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
 
@@ -68,7 +73,6 @@ public class IntegrationWriter
                             message.Product, message.Entity);
                         return false;
                     }
-                    await _repository.InsertAsync(message.Product, message.Entity, insertData, message.Key, cancellationToken);
                     break;
 
                 case "UPDATE":
@@ -81,11 +85,9 @@ public class IntegrationWriter
                             message.Product, message.Entity);
                         return false;
                     }
-                    await _repository.UpdateAsync(message.Product, message.Entity, updateData, message.Key, cancellationToken);
                     break;
 
                 case "DELETE":
-                    await _repository.DeleteAsync(message.Product, message.Entity, message.Key, cancellationToken);
                     break;
 
                 default:
@@ -93,6 +95,16 @@ public class IntegrationWriter
                     _logger.LogWarning("Unknown operation: {Op}", message.Op);
                     return false;
             }
+
+            var result = await _repository.ApplyAsync(message, sourcePosition, cancellationToken);
+            if (!result.Applied)
+            {
+                _metrics.RecordSinkWriteSkipped(entityLabel, opLabel);
+                return false;
+            }
+
+            if (result.OutboxEnqueued)
+                _metrics.RecordOutboxEnqueued(entityLabel, opLabel);
 
             _metrics.RecordSinkWriteSucceeded(entityLabel, opLabel, Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
             LogSync(message);

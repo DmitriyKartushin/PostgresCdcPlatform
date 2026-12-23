@@ -11,6 +11,7 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 
 Сервис обеспечивает:
 
+- **транзакционный outbox** (`prime.outbox` в Integration DB) — запись изменения строки и события для публикации в `prime.synced` выполняются в одной транзакции (см. раздел «Outbox» ниже)
 - **идемпотентную запись** (`INSERT ... WHERE NOT EXISTS` для MSSQL / `INSERT ... ON CONFLICT ... DO NOTHING` для PostgreSQL, `UPDATE` с fallback на `INSERT`, идемпотентный `DELETE`) — повторная обработка сообщения безопасна без отдельного журнала обработанных offset'ов
 - **ручной коммит offset** (`EnableAutoCommit = false`) — только после успешной обработки (или отправки сообщения в DLQ)
 - **DLQ** `prime.cdc.dlq` для сообщений, которые не удалось десериализовать или записать
@@ -76,6 +77,21 @@ KafkaDbSinkRouter — универсальный Sink-сервис, которы
 - Если для `INSERT`/`UPDATE` нет данных строки (`After` и `Before` пусты) — сообщение пропускается с warning.
 - Схема берётся из `Product`, таблица — из `Entity` (в JSON — `entity`).
 - После успешного применения логируется `CDC synced: product=... entity=... key=... op=... before={...} after={...}` — значения полей строки до (`before`) и после (`after`) изменения в компактном JSON (без типов; отсутствующая строка — `null`). Эти же значения вынесены в отдельные поля JSON-лога (`State` → structured metadata Loki: `| entity="contracts" | op="UPDATE"`). При `REPLICA IDENTITY = default` (PK) PostgreSQL не присылает `before` для `UPDATE`/`DELETE`, поэтому там будет `before=null`; для получения `before` включите `REPLICA IDENTITY FULL` на таблице (`ALTER TABLE prime.<table> REPLICA IDENTITY FULL;`).
+
+### Outbox (транзакционная публикация в `prime.synced`)
+
+Инвариант: событие агрегата не попадает в Kafka, пока изменение строки не записано в Integration DB.
+
+1. `IntegrationWriter.WriteAsync` получает `CdcSourcePosition` (топик/партицию/offset из `prime.cdc`) и вызывает `IIntegrationRepository.ApplyAsync`.
+2. `ApplyAsync` в одной транзакции:
+   - резолвит ID агрегата **до** изменения строки (из `After`/`Before`/`Key` или SQL-запросом по `Outbox:Relations`; для `DELETE` это позволяет найти `contract_id` до удаления), а если ID не найден и операция не `DELETE` (например, `payments INSERT` — строка появляется только сейчас) — повторяет поиск **после** изменения в той же транзакции;
+   - выполняет `INSERT`/`UPDATE`/`DELETE` целевой строки;
+   - вставляет запись в `prime.outbox` (идемпотентно по `(source_topic, source_partition, source_offset)`) с JSON-конвертом [`SyncedCdcEnvelope`](../../src/Shared/SyncedCdcEnvelope.cs) (`aggregateType`, `aggregateId`, `cdc`, `sourceTopic/Partition/Offset`).
+3. `OutboxPublisher` (hosted service в KafkaDbSinkRouter) забирает батч записей (`ClaimAsync`: `UPDATE ... OUTPUT` в MSSQL / `FOR UPDATE SKIP LOCKED` в PostgreSQL, увеличивает `attempts`, ставит lease 30 с), публикует конверт в `Outbox:Topic` (`prime.synced`) с ключом `aggregateId` и помечает `processed_at`.
+4. При ошибке публикации `MarkFailedAsync` сохраняет `last_error`, откладывает `next_attempt_at` с экспоненциальным backoff (`1s × 2^(attempts-1)`, максимум 5 минут) и при `attempts >= MaxAttempts` ставит `dead_at`.
+5. `AggregateEventPublisher` читает `prime.synced`: если в сообщении есть `cdc`, берёт `aggregateId` и `aggregateType` из конверта (lookup не нужен), для сырого `CdcMessage` из `prime.cdc` сохраняется прежний путь через `RelationsLookup`.
+
+Топик `prime.synced` и `prime.cdc` в `docker-compose.yml` создаются с **1 партицией** — это сохраняет порядок CDC-изменений (FK-зависимости в Integration DB) и порядок публикации событий агрегатов.
 
 ### IntegrationRepository (MSSQL, `Provider=Mssql`)
 
@@ -168,11 +184,33 @@ DELETE FROM "prime"."payments" WHERE "payment_id" = @payment_id
     "groupId": "kafka-db-sink-router",
     "topics": ["prime.cdc"],
     "dlqTopic": "prime.cdc.dlq"
+  },
+  "Outbox": {
+    "Enabled": true,
+    "Product": "prime",
+    "AggregateType": "contract",
+    "AggregateIdColumn": "contract_id",
+    "Topic": "prime.synced",
+    "BatchSize": 100,
+    "PollIntervalMs": 500,
+    "MaxAttempts": 10,
+    "Relations": {
+      "contracts": { "PkColumn": "contract_id" },
+      "accounts": { "PkColumn": "account_id" },
+      "payments": {
+        "PkColumn": "payment_id",
+        "Joins": [
+          { "Table": "accounts", "Alias": "a", "On": "a.account_id = payments.account_id", "Where": "payments.payment_id = {id}" }
+        ]
+      }
+    }
   }
 }
 ```
 
-`Provider` — `"Mssql"` (по умолчанию) или `"Postgres"` (регистр не важен, пробелы по краям обрезаются). `Program.cs` валидирует настройки при старте (непустые `ConnectionString`, `Kafka:BootstrapServers`, `Kafka:GroupId`, непустой `Kafka:Topics`, `Kafka:DlqTopic`, допустимый `Provider`); при ошибке выводит сообщение в `Console.Error` (например, `Invalid configuration: Provider must be 'Mssql' or 'Postgres' (actual: '...')`) и устанавливает `Environment.ExitCode = 1`. После старта в лог пишется `Target database provider: ...`.
+`Outbox:Enabled=false` отключает запись в outbox и фоновый публикатор (сохраняется совместимость со старым потоком `prime.cdc` → AEP). `Outbox:Relations` повторяет правила `relations` из `appsettings.yaml` AEP (плейсхолдер `{id}` — PK изменяемой строки).
+
+`Provider` — `"Mssql"` (по умолчанию) или `"Postgres"` (регистр не важен, пробелы по краям обрезаются). `Program.cs` валидирует настройки при старте (непустые `ConnectionString`, `Kafka:BootstrapServers`, `Kafka:GroupId`, непустой `Kafka:Topics`, `Kafka:DlqTopic`, допустимый `Provider`, а при `Outbox:Enabled` — непустые `AggregateType`, `AggregateIdColumn`, `Topic` и положительные `BatchSize`, `PollIntervalMs`, `MaxAttempts`); при ошибке выводит сообщение в `Console.Error` (например, `Invalid configuration: Provider must be 'Mssql' or 'Postgres' (actual: '...')`) и устанавливает `Environment.ExitCode = 1`. После старта в лог пишется `Target database provider: ...`.
 
 Переключение на PostgreSQL без правки файлов (переменные окружения):
 
@@ -193,8 +231,9 @@ MSSQL-таблицы создаются миграцией [`db/init/integration
 | `prime.contracts` | Договоры | `contract_id` |
 | `prime.accounts` | Счета | `account_id` |
 | `prime.payments` | Платежи | `payment_id` |
+| `prime.outbox` | Транзакционный outbox для публикации в `prime.synced` | `outbox_id`, уникальный `(source_topic, source_partition, source_offset)` |
 
-Все первичные ключи — без `IDENTITY`/автогенерации: источник истины — PostgreSQL (`prime_db`), ID приходят через CDC. Служебных таблиц дедупликации в целевой БД нет.
+Все первичные ключи бизнес-таблиц — без `IDENTITY`/автогенерации: источник истины — PostgreSQL (`prime_db`), ID приходят через CDC. `prime.outbox` — служебная таблица (в MSSQL `outbox_id BIGINT IDENTITY`, в PostgreSQL `BIGSERIAL`).
 
 PostgreSQL-цель (БД `integration_db`, `integration-postgres:5432`, с хоста — `localhost:5435`) содержит ту же схему без IDENTITY, что и MSSQL-цель.
 
@@ -222,10 +261,18 @@ src/KafkaDbSinkRouter/
 ├── Program.cs
 ├── CdcConsumerService.cs
 ├── Config/
-│   └── AppSettings.cs
+│   ├── AppSettings.cs
+│   └── OutboxSettings.cs
+├── Outbox/
+│   ├── CdcSourcePosition.cs
+│   ├── IOutboxStore.cs
+│   ├── OutboxBackoff.cs
+│   ├── OutboxMessage.cs
+│   └── OutboxPublisher.cs             # Фоновая публикация prime.outbox → prime.synced
 ├── Repositories/
 │   ├── IIntegrationRepository.cs
 │   ├── CdcFieldConverter.cs          # Общая валидация идентификаторов и конвертация pgoutput-значений
+│   ├── OutboxResolver.cs             # Поиск ID агрегата и сериализация SyncedCdcEnvelope
 │   ├── IntegrationRepository.cs      # MSSQL-провайдер (Dapper)
 │   └── PostgresIntegrationRepository.cs  # PostgreSQL-провайдер (Npgsql)
 └── Writers/
@@ -242,5 +289,6 @@ Unit-тесты проекта `KafkaDbSinkRouter.Tests` (124 теста):
 | [`PostgresIntegrationRepositoryTests.cs`](../../tests/KafkaDbSinkRouter.Tests/PostgresIntegrationRepositoryTests.cs) | SQL-диалект PostgreSQL (кавычки, `ON CONFLICT ... DO NOTHING`), составной ключ, валидация, конвертация значений |
 | [`IntegrationWriterTests.cs`](../../tests/KafkaDbSinkRouter.Tests/IntegrationWriterTests.cs) | Маршрутизация `INSERT`/`UPDATE`/`DELETE`, пропуск пустых данных, логирование (включая `before`/`after`) |
 | [`PgTypeMappingTests.cs`](../../tests/KafkaDbSinkRouter.Tests/PgTypeMappingTests.cs) | `PostgresTimestampParser`: `IsDateTimeType`, `TryParse`, `Normalize` |
+| [`OutboxTests.cs`](../../tests/KafkaDbSinkRouter.Tests/OutboxTests.cs) | Outbox: backoff, резолв ID агрегата, SQL outbox (MSSQL/PostgreSQL), публикация и обработка ошибок `OutboxPublisher` |
 
 Сквозная проверка Postgres-провайдера: `integration-postgres` + `integration-postgres-init` в `docker-compose.yml`, запуск `KafkaDbSinkRouter` с `Provider=Postgres` и отдельной consumer group (например, `Kafka__GroupId=kafka-db-sink-router-pg`) от хоста или из контейнера — детали в [`docs/testing/e2e-tests.md`](../testing/e2e-tests.md).

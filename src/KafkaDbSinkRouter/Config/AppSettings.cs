@@ -19,6 +19,11 @@ public class AppSettings
     /// Настройки Kafka.
     /// </summary>
     public KafkaSettings Kafka { get; set; } = new();
+
+    /// <summary>
+    /// Настройки транзакционного outbox в Integration DB.
+    /// </summary>
+    public OutboxSettings Outbox { get; set; } = new();
 }
 
 /// <summary>
